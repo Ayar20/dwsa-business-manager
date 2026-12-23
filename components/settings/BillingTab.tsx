@@ -20,7 +20,7 @@ import {
   verifyAndActivateSubscription,
   type SubscriptionViewData 
 } from "@/app/actions/billing";
-import { PLAN_PRICING } from "@/lib/paystack";
+import { PLAN_PRICING, ONBOARDING_FEES } from "@/lib/paystack";
 import type { PlanTier, SubscriptionInterval } from "@/types/database";
 
 export function BillingTab() {
@@ -28,6 +28,8 @@ export function BillingTab() {
   const [loading, setLoading] = useState(true);
   const [selectedInterval, setSelectedInterval] = useState<SubscriptionInterval>("monthly");
   const [checkoutPending, setCheckoutPending] = useState<string | null>(null);
+  const [agentCode, setAgentCode] = useState("");
+  const [includeOnboarding, setIncludeOnboarding] = useState(false);
   const [verifyStatus, setVerifyStatus] = useState<{
     type: "success" | "error";
     message: string;
@@ -82,7 +84,10 @@ export function BillingTab() {
     setVerifyStatus(null);
 
     try {
-      const res = await initializeSubscriptionCheckout(tier, selectedInterval);
+      const res = await initializeSubscriptionCheckout(tier, selectedInterval, {
+        agentCode: agentCode.trim() || undefined,
+        includeOnboarding: selectedInterval === "annually" && includeOnboarding,
+      });
       if (res.success && res.authorizationUrl) {
         window.location.href = res.authorizationUrl;
       } else {
@@ -278,6 +283,43 @@ export function BillingTab() {
             </button>
           </div>
         </div>
+
+        {/* Agent-sold annual: optional agent code + onboarding & training */}
+        {selectedInterval === "annually" && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <label className="flex-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Agent code (if an agent helped you)
+                <input
+                  type="text"
+                  value={agentCode}
+                  onChange={(e) => setAgentCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. DWSA-AGENT-001"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </label>
+              <label className="flex items-start gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 sm:max-w-xs">
+                <input
+                  type="checkbox"
+                  checked={includeOnboarding}
+                  onChange={(e) => setIncludeOnboarding(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-emerald-600"
+                />
+                <span>
+                  Add onboarding &amp; training (one-time)
+                  <span className="block font-normal text-slate-500 dark:text-slate-400">
+                    Starter ₦{ONBOARDING_FEES.starter.toLocaleString()} · Growth ₦{ONBOARDING_FEES.growth.toLocaleString()} · Enterprise ₦{ONBOARDING_FEES.enterprise.toLocaleString()}, added to the annual price at checkout.
+                  </span>
+                </span>
+              </label>
+            </div>
+            {includeOnboarding && (
+              <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                Totals due today: Starter ₦{(PLAN_PRICING.starter.annually + ONBOARDING_FEES.starter).toLocaleString()} · Growth ₦{(PLAN_PRICING.growth.annually + ONBOARDING_FEES.growth).toLocaleString()} · Enterprise ₦{(PLAN_PRICING.enterprise.annually + ONBOARDING_FEES.enterprise).toLocaleString()} (annual plan + onboarding).
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Pricing Cards */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">

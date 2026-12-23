@@ -3,6 +3,7 @@
 import { scrypt, randomBytes, timingSafeEqual, createHash } from "crypto";
 import { promisify } from "util";
 import { sql } from "@/lib/db";
+import { PLAN_PRICING } from "@/lib/paystack";
 import {
   sendAdminPasswordResetEmail,
   sendStoreSetupConfirmationEmail,
@@ -285,9 +286,17 @@ export async function registerStore(formData: FormData): Promise<AuthResult> {
       .update(`${email}:${verificationCode}`)
       .digest("hex");
 
-    await sql`
+    const ownerRows = await sql`
       INSERT INTO public.users (store_id, email, password_hash, full_name, role, email_verified, email_verification_token)
       VALUES (${newStore.id}, ${email}, ${passwordHash}, ${fullName}, 'owner', FALSE, ${hashedVerifyToken})
+      RETURNING id
+    `;
+
+    // Owner membership anchors branch/billing resolution to this primary store
+    await sql`
+      INSERT INTO public.store_members (user_id, store_id, role)
+      VALUES (${ownerRows[0].id}::UUID, ${newStore.id}::UUID, 'owner')
+      ON CONFLICT (user_id, store_id) DO NOTHING
     `;
 
     // 3. Automatically provision 7-day Free Trial subscription
@@ -295,7 +304,7 @@ export async function registerStore(formData: FormData): Promise<AuthResult> {
       INSERT INTO public.subscriptions (
         store_id, plan_tier, status, interval, amount, currency, trial_ends_at, current_period_end
       ) VALUES (
-        ${newStore.id}, 'starter', 'trialing', 'monthly', 4500.00, ${currency},
+        ${newStore.id}, 'starter', 'trialing', 'monthly', ${PLAN_PRICING.starter.monthly}, 'NGN',
         NOW() + INTERVAL '7 days', NOW() + INTERVAL '7 days'
       )
       ON CONFLICT (store_id) DO NOTHING

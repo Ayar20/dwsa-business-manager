@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getSession } from "@/lib/auth/session";
+import { checkActiveSubscription } from "@/lib/subscription";
 
 export interface ScannedInvoiceItem {
   name: string;
@@ -221,6 +222,11 @@ export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session?.storeId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) {
+    return NextResponse.json({ error: subscriptionError }, { status: 402 });
   }
 
   try {

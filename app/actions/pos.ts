@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { getStoreSettings } from "@/app/actions/settings";
@@ -41,6 +42,8 @@ export interface POSCheckoutResult {
  * 4. Generates a complete thermal receipt with WhatsApp capabilities
  */
 export async function checkoutPOS(input: POSCheckoutInput): Promise<POSCheckoutResult> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   if (!input.items || input.items.length === 0) {
     return { success: false, error: "Cart is empty. Please add items to checkout." };
   }

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import type { CashierShift, CashDrop } from "@/types/database";
@@ -78,6 +79,8 @@ export async function getActiveShift(): Promise<CashierShift | null> {
  * Opens a new cashier register shift with starting change float.
  */
 export async function startShift(openingCash = 0): Promise<ActionResult<CashierShift>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Authentication required to open cashier shift." };
@@ -125,6 +128,8 @@ export async function recordCashDrop(
   amount: number,
   reason: string
 ): Promise<ActionResult<CashDrop>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Unauthorized" };
@@ -284,6 +289,8 @@ export async function closeShift(
   actualCash: number,
   closingNotes = ""
 ): Promise<ActionResult<CashierShift>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Unauthorized" };

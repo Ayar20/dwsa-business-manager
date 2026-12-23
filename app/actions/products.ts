@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { sanitizeString, sanitizeCurrencyAmount, sanitizeQuantity } from "@/lib/validation";
@@ -218,6 +219,8 @@ export async function getProducts(_storeId?: string): Promise<Product[]> {
 export async function createProduct(
   input: CreateProductInput
 ): Promise<ActionResult<Product>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const storeId = await requireStoreId();
 
   // Sanitize and validate inputs before hitting the database
@@ -291,6 +294,8 @@ export async function createProduct(
 export async function updateProduct(
   input: UpdateProductInput
 ): Promise<ActionResult<Product>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const storeId = await requireStoreId();
 
   // Sanitize and validate inputs
@@ -364,6 +369,8 @@ export async function adjustStock(
   delta: number,
   _storeId?: string
 ): Promise<ActionResult<Product>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const activeStoreId = await requireStoreId();
 
   try {
@@ -400,6 +407,8 @@ export async function deleteProduct(
   productId: string,
   _storeId?: string
 ): Promise<ActionResult<boolean>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   try {
     const activeStoreId = await requireOwnerRole();
 
@@ -524,6 +533,8 @@ export interface InvoiceImportItem {
 export async function bulkImportProductsFromInvoice(
   items: InvoiceImportItem[]
 ): Promise<ActionResult<{ createdCount: number; updatedCount: number }>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   try {
     const storeId = await requireStoreId();
     if (!Array.isArray(items) || items.length === 0) {

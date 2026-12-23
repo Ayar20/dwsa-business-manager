@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore, sql } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { getPaystackSecretKey } from "@/lib/paystack";
@@ -162,6 +163,8 @@ export async function getCustomerCredits(): Promise<CustomerCredit[]> {
 export async function createCustomerCredit(
   input: CreateCustomerCreditInput
 ): Promise<ActionResult<CustomerCredit>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   // Sanitize inputs before validation
   const customerName = sanitizeString(input.customerName, 120);
   const customerPhone = sanitizeString(input.customerPhone, 20) || undefined;
@@ -233,6 +236,8 @@ export async function recordCreditPayment(
   creditId: string,
   paymentAmount: number
 ): Promise<ActionResult<CustomerCredit>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   if (paymentAmount <= 0) {
     return { success: false, error: "Payment amount must be greater than zero." };
   }
@@ -298,6 +303,8 @@ export async function recordCreditPayment(
  * Strictly restricted to business owners (RBAC).
  */
 export async function deleteCustomerCredit(creditId: string): Promise<ActionResult<boolean>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   try {
     const storeId = await requireOwnerRole();
 
@@ -330,6 +337,8 @@ export interface DebtorPaymentLinkResult {
 export async function createDebtorPaymentLink(
   creditId: string
 ): Promise<ActionResult<DebtorPaymentLinkResult>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   try {
     const storeId = await requireStoreId();
 

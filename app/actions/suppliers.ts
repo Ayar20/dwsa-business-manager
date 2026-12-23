@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import type {
@@ -101,6 +102,8 @@ export interface CreateSupplierInput {
 }
 
 export async function createSupplier(input: CreateSupplierInput): Promise<ActionResult<Supplier>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 
@@ -140,6 +143,8 @@ export async function updateSupplier(
   id: string,
   input: Partial<CreateSupplierInput>
 ): Promise<ActionResult<Supplier>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 
@@ -182,6 +187,8 @@ export async function updateSupplier(
 }
 
 export async function deleteSupplier(id: string): Promise<ActionResult<boolean>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 
@@ -269,6 +276,8 @@ export async function getSupplierInvoices(): Promise<SupplierInvoice[]> {
 export async function createRestockInvoice(
   input: CreateRestockInvoiceInput
 ): Promise<ActionResult<SupplierInvoice>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 
@@ -388,6 +397,8 @@ export async function recordSupplierPayment(
   amount: number,
   paymentMethod = "Cash"
 ): Promise<ActionResult<SupplierInvoice>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore, sql } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { getStoreSettings } from "@/app/actions/settings";
@@ -48,6 +49,8 @@ export interface VerifyPOSSaleResult {
 export async function initiatePOSPaystackPayment(
   input: InitiatePOSPaystackInput
 ): Promise<InitiatePOSPaystackResult> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Unauthorized" };
@@ -154,6 +157,8 @@ export async function initiatePOSPaystackPayment(
 export async function initiateDynamicTransferAccount(
   input: InitiatePOSPaystackInput
 ): Promise<InitiatePOSPaystackResult> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Unauthorized" };
@@ -260,6 +265,8 @@ export async function verifyAndSettlePOSSale(
   reference: string,
   input: InitiatePOSPaystackInput
 ): Promise<VerifyPOSSaleResult> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) {
     return { success: false, error: "Unauthorized" };

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import type { Transaction, TransactionType } from "@/types/database";
@@ -205,6 +206,8 @@ export async function getTransactions(options?: {
 export async function createTransaction(
   input: CreateTransactionInput
 ): Promise<ActionResult<Transaction>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const storeId = await requireStoreId();
   const txDate = input.date || new Date().toISOString().split("T")[0];
 
@@ -289,6 +292,8 @@ export async function createTransaction(
 export async function voidTransaction(
   transactionId: string
 ): Promise<ActionResult<boolean>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   try {
     const storeId = await requireOwnerRole();
 

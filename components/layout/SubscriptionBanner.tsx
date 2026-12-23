@@ -51,6 +51,33 @@ export function SubscriptionBanner() {
     );
   }
 
+  // Grace period: period ended but access continues for a few days
+  if (subData.isInGracePeriod) {
+    return (
+      <div className="bg-amber-950 border-b border-amber-800 text-amber-100 px-4 py-2 text-xs">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Clock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span className="font-medium text-amber-200">
+              Subscription ended — you are in a grace period with{" "}
+              <strong className="text-white font-bold">
+                {subData.graceDaysLeft} {subData.graceDaysLeft === 1 ? "day" : "days"} left
+              </strong>
+              . Renew now to avoid interruption.
+            </span>
+          </div>
+          <Link
+            href="/settings?tab=billing"
+            className="inline-flex items-center gap-1 font-bold text-amber-300 hover:text-white underline underline-offset-4 text-xs"
+          >
+            <span>Renew Plan</span>
+            <ArrowRight className="h-3 w-3" />
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   // When trial is ending soon (within 3 days)
   if (!dismissed && subData.isTrial && subData.trialDaysLeft <= 3) {
     return (

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import type { Customer, VipTier } from "@/types/database";
@@ -98,6 +99,8 @@ export async function upsertCustomerOnSale(
   name?: string,
   amountSpent = 0
 ): Promise<ActionResult<Customer>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 
@@ -163,6 +166,8 @@ export async function redeemCustomerPoints(
   customerId: string,
   pointsToRedeem: number
 ): Promise<ActionResult<Customer>> {
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
 

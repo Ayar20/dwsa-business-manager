@@ -4,6 +4,8 @@ import { revalidatePath } from "next/cache";
 import { withStore, sql } from "@/lib/db";
 import { getSession, setSession, type SessionData } from "@/lib/auth/session";
 import type { Store, BusinessType } from "@/types/database";
+import { getSubscriptionViewForStore, requireActiveSubscription } from "@/lib/subscription";
+import { normalizePlanTier } from "@/lib/paystack";
 
 export interface UserStoreBranch {
   id: string;
@@ -137,14 +139,60 @@ export interface CreateBranchInput {
 /**
  * Creates a new store/branch for the owner and grants membership.
  */
+const BRANCH_LIMITS: Record<string, number> = {
+  starter: 1, // primary store only, no extra branches
+  growth: 3,
+  enterprise: Number.POSITIVE_INFINITY,
+};
+
 export async function createBranch(input: CreateBranchInput): Promise<ActionResult<UserStoreBranch>> {
   const session = await getSession();
   if (!session?.userId) return { success: false, error: "Unauthorized" };
+  if (session.role !== "owner" && session.role !== "superadmin") {
+    return { success: false, error: "Only the store owner can create branches." };
+  }
 
   const cleanName = input.name.trim();
   if (!cleanName) return { success: false, error: "Branch name is required." };
 
   try {
+    if (session.role !== "superadmin") {
+      // Backfill owner membership for legacy accounts (registration now
+      // creates it) so billing resolution anchors to the primary store.
+      await sql`
+        INSERT INTO public.store_members (user_id, store_id, role)
+        SELECT id, store_id, 'owner' FROM public.users
+        WHERE id = ${session.userId}::UUID AND role = 'owner' AND store_id IS NOT NULL
+        ON CONFLICT (user_id, store_id) DO NOTHING
+      `;
+      // Subscription must be active (or in grace) and the plan must allow
+      // another branch. Branches inherit the primary store's subscription;
+      // they never receive their own trial.
+      await requireActiveSubscription(session);
+      const view = await getSubscriptionViewForStore(session.storeId);
+      const tier = normalizePlanTier(view.subscription?.plan_tier) || "starter";
+      const limit = BRANCH_LIMITS[tier];
+      const owned = await sql`
+        SELECT COUNT(DISTINCT store_id)::int AS cnt FROM (
+          SELECT store_id FROM public.store_members
+          WHERE user_id = ${session.userId}::UUID AND role = 'owner'
+          UNION
+          SELECT store_id FROM public.users
+          WHERE id = ${session.userId}::UUID AND role = 'owner' AND store_id IS NOT NULL
+        ) owned_stores
+      `;
+      const ownedCount = Number(owned[0]?.cnt || 0);
+      if (ownedCount >= limit) {
+        return {
+          success: false,
+          error:
+            tier === "starter"
+              ? "Branches require the Growth Plan (up to 3 stores) or Enterprise Plan. Please upgrade in Settings > Billing."
+              : `Your ${tier} plan allows up to ${limit} stores. Please upgrade in Settings > Billing to add more branches.`,
+        };
+      }
+    }
+
     // 1. Create store
     const storeRows = await sql`
       INSERT INTO public.stores (name, business_type, address, phone, currency)

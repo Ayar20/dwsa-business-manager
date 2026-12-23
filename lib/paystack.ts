@@ -9,11 +9,15 @@ export interface PaystackInitializeOptions {
   currency?: string;
   callbackUrl: string;
   metadata: {
+    type: string;
     store_id: string;
     store_name: string;
     plan_tier: string;
     interval: string;
     user_id: string;
+    sale_type?: string;
+    agent_code?: string;
+    onboarding_fee?: number; // naira
   };
   channels?: string[];
 }
@@ -56,11 +60,15 @@ export interface PaystackVerifyResponse {
       reusable: boolean;
     };
     metadata?: {
+      type?: string;
       store_id?: string;
       store_name?: string;
       plan_tier?: string;
       interval?: string;
       user_id?: string;
+      sale_type?: string;
+      agent_code?: string;
+      onboarding_fee?: number | string;
     };
   };
 }
@@ -124,6 +132,36 @@ export const PLAN_PRICING = {
     ],
   },
 } as const;
+
+/**
+ * One-time onboarding & training fee (naira) for agent-sold annual plans.
+ * Added to the annual price in the first total payment; never waived by agents.
+ */
+export const ONBOARDING_FEES = {
+  starter: 20000,
+  growth: 30000,
+  enterprise: 75000,
+} as const;
+
+export type PaidPlanTier = keyof typeof ONBOARDING_FEES;
+
+/** Normalises legacy 'pro' rows to 'growth'; returns null for unknown tiers. */
+export function normalizePlanTier(tier: string | null | undefined): PaidPlanTier | null {
+  if (tier === "pro") return "growth";
+  if (tier === "starter" || tier === "growth" || tier === "enterprise") return tier;
+  return null;
+}
+
+/** Expected subscription charge in kobo for a tier/interval/sale type. */
+export function expectedSubscriptionAmountKobo(
+  tier: PaidPlanTier,
+  interval: "monthly" | "annually",
+  saleType: "self_serve" | "agent_annual"
+): number {
+  const planNaira = interval === "annually" ? PLAN_PRICING[tier].annually : PLAN_PRICING[tier].monthly;
+  const onboardingNaira = saleType === "agent_annual" ? ONBOARDING_FEES[tier] : 0;
+  return (planNaira + onboardingNaira) * 100;
+}
 
 export function getPaystackSecretKey(): string | null {
   return process.env.PAYSTACK_SECRET_KEY || null;

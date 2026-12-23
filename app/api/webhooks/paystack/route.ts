@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import crypto from "node:crypto";
 import { sql } from "@/lib/db";
 import { getPaystackSecretKey } from "@/lib/paystack";
+import { activateSubscriptionPayment } from "@/lib/subscription-activation";
 
 export async function POST(request: NextRequest) {
   try {
@@ -191,50 +192,35 @@ export async function POST(request: NextRequest) {
           }
         }
         console.log(`[Paystack Webhook] Settled debt repayment ${reference} for credit ${creditId}.`);
+      } else if (metadata.type === "subscription" && storeId) {
+        // 3. Store Subscription Billing — shared activation path with
+        // type/amount/currency validation and ledger idempotency, so
+        // duplicate webhook deliveries never double-extend access.
+        const result = await activateSubscriptionPayment({
+          status: String(data.status || "success"),
+          reference,
+          amount: Number(data.amount),
+          currency: String(data.currency || ""),
+          paid_at: data.paid_at ? String(data.paid_at) : undefined,
+          customer: data.customer || null,
+          metadata,
+        });
+        if (!result.success) {
+          console.warn(
+            `[Paystack Webhook] Subscription activation rejected for ${reference}: ${result.error}`
+          );
+        } else {
+          console.log(
+            `[Paystack Webhook] Subscription ${reference} for store ${storeId} ${
+              result.alreadyProcessed ? "already processed (no-op)" : "activated"
+            }.`
+          );
+        }
       } else if (storeId) {
-        // 3. Store Subscription Billing
-        const planTier = String(metadata?.plan_tier || "starter");
-        const interval = String(metadata?.interval || "monthly");
-        const customerCode = data.customer?.customer_code ? String(data.customer.customer_code) : null;
-        await sql`
-          INSERT INTO public.subscriptions (
-            store_id,
-            plan_tier,
-            status,
-            interval,
-            amount,
-            currency,
-            paystack_customer_code,
-            last_payment_reference,
-            current_period_start,
-            current_period_end,
-            updated_at
-          ) VALUES (
-            ${storeId},
-            ${planTier},
-            'active',
-            ${interval},
-            ${amount},
-            ${data.currency || "NGN"},
-            ${customerCode},
-            ${reference},
-            NOW(),
-            CASE WHEN ${interval} = 'annually' THEN NOW() + INTERVAL '1 year' ELSE NOW() + INTERVAL '1 month' END,
-            NOW()
-          )
-          ON CONFLICT (store_id) DO UPDATE SET
-            plan_tier = EXCLUDED.plan_tier,
-            status = 'active',
-            interval = EXCLUDED.interval,
-            amount = EXCLUDED.amount,
-            currency = EXCLUDED.currency,
-            paystack_customer_code = COALESCE(EXCLUDED.paystack_customer_code, subscriptions.paystack_customer_code),
-            last_payment_reference = EXCLUDED.last_payment_reference,
-            current_period_start = NOW(),
-            current_period_end = CASE WHEN ${interval} = 'annually' THEN NOW() + INTERVAL '1 year' ELSE NOW() + INTERVAL '1 month' END,
-            updated_at = NOW();
-        `;
-        console.log(`[Paystack Webhook] Activated store ${storeId} subscription.`);
+        // Unknown payment type bound to a store: never treat as subscription.
+        console.warn(
+          `[Paystack Webhook] Ignoring charge.success ${reference} with unrecognised metadata type: ${String(metadata.type || "(none)")}`
+        );
       }
     } else if (event === "subscription.disable" || event === "invoice.payment_failed") {
       const customerCode = data.customer?.customer_code;

@@ -24,6 +24,7 @@ export function AddStaffModal({
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<UserRole>("staff");
   const [error, setError] = useState("");
+  const [temporaryPassword, setTemporaryPassword] = useState("");
   const [isPending, startTransition] = useTransition();
 
   if (!isOpen) return null;
@@ -48,7 +49,12 @@ export function AddStaffModal({
         setFullName("");
         setEmail("");
         setRole("staff");
-        onClose();
+        if (res.data.temporaryPassword) {
+          // Shown once: owner shares it with the staff member securely.
+          setTemporaryPassword(res.data.temporaryPassword);
+        } else {
+          onClose();
+        }
       } else {
         setError(res.error || "Failed to add staff user.");
       }
@@ -80,7 +86,28 @@ export function AddStaffModal({
           </button>
         </div>
 
-        {!isPro ? (
+        {temporaryPassword ? (
+          <div className="mt-4 space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
+              <p className="font-bold text-emerald-900 dark:text-emerald-300">Staff member added</p>
+              <p className="mt-1 text-slate-600 dark:text-slate-300">
+                Temporary password (shown once — share it securely and ask them to change it):
+              </p>
+              <p className="mt-2 font-mono text-sm font-bold text-slate-900 dark:text-slate-100 select-all">
+                {temporaryPassword}
+              </p>
+            </div>
+            <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => { setTemporaryPassword(""); onClose(); }}
+                className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white shadow hover:bg-emerald-700 active:scale-95 transition-all"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        ) : !isPro ? (
           <div className="mt-4 space-y-4">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
               <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-300 font-bold">

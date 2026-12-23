@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { sql } from "@/lib/db";
 import { getSession, setSession, type SessionData } from "@/lib/auth/session";
 import { hashPassword } from "@/app/actions/auth";
+import { PLAN_PRICING } from "@/lib/paystack";
 import type { BusinessType } from "@/types/database";
 
 export interface PlatformOverviewStats {
@@ -352,12 +353,18 @@ export async function createTenantStoreAsAdmin(input: {
     `;
     const newUserId = String(userRows[0].id);
 
-    // Automatically provision active Pro subscription for admin-onboarded stores
+    await sql`
+      INSERT INTO public.store_members (user_id, store_id, role)
+      VALUES (${newUserId}::UUID, ${newStoreId}::UUID, 'owner')
+      ON CONFLICT (user_id, store_id) DO NOTHING
+    `;
+
+    // Automatically provision active Growth subscription for admin-onboarded stores
     await sql`
       INSERT INTO public.subscriptions (
         store_id, plan_tier, status, interval, amount, currency, trial_ends_at, current_period_end
       ) VALUES (
-        ${newStoreId}, 'pro', 'active', 'monthly', 9500.00, ${input.currency || "NGN"},
+        ${newStoreId}, 'growth', 'active', 'monthly', ${PLAN_PRICING.growth.monthly}, 'NGN',
         NOW() + INTERVAL '30 days', NOW() + INTERVAL '30 days'
       )
       ON CONFLICT (store_id) DO NOTHING

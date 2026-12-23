@@ -5,6 +5,9 @@ import { withStore } from "@/lib/db";
 import { getSession, setSession } from "@/lib/auth/session";
 import { getClientBranding } from "@/lib/branding";
 import { hashPassword } from "@/app/actions/auth";
+import { randomBytes } from "crypto";
+import { checkActiveSubscription, resolveBillingStoreId } from "@/lib/subscription";
+import { PLAN_PRICING, normalizePlanTier } from "@/lib/paystack";
 import type { BusinessType, UserRole } from "@/types/database";
 import type { ReceiptContext } from "@/types/receipt";
 
@@ -40,6 +43,8 @@ export interface StaffMember {
   name: string;
   email: string;
   role: UserRole;
+  /** Present only when the server generated a temporary password; show once. */
+  temporaryPassword?: string;
 }
 
 export interface ActionResult<T> {
@@ -296,22 +301,29 @@ export async function addStaffMember(
   }
 
   const storeId = session.storeId;
-  const rawPassword = input.password || "staff123";
+  const subscriptionError = await checkActiveSubscription();
+  if (subscriptionError) return { success: false, error: subscriptionError };
+
+  // Never use a known default password: generate a one-time temporary
+  // password when the owner does not supply one, returned once to the owner.
+  const generatedPassword = input.password ? null : `dwsa-${randomBytes(6).toString("hex")}`;
+  const rawPassword = input.password || generatedPassword!;
 
   try {
     const passwordHash = await hashPassword(rawPassword);
 
     const newMember = await withStore<StaffMember>(storeId, async (client) => {
       // Enforce Pro plan tier for multi-staff accounts
+      const billingStoreId = await resolveBillingStoreId(storeId);
       const subRes = await client.query<{ plan_tier: string }>(
         `SELECT plan_tier FROM public.subscriptions WHERE store_id = $1 LIMIT 1`,
-        [storeId]
+        [billingStoreId]
       );
-      const planTier = subRes.rows[0]?.plan_tier || "starter";
-      const isEligibleForStaff = planTier === "growth" || planTier === "enterprise" || planTier === "pro";
+      const planTier = normalizePlanTier(subRes.rows[0]?.plan_tier) || "starter";
+      const isEligibleForStaff = planTier === "growth" || planTier === "enterprise";
       if (!isEligibleForStaff) {
         throw new Error(
-          "Multi-staff delegation requires the Growth Plan (₦9,500/mo) or Enterprise Plan. Please upgrade in Settings > Billing to add cashier and manager accounts."
+          `Multi-staff delegation requires the Growth Plan (₦${PLAN_PRICING.growth.monthly.toLocaleString()}/mo) or Enterprise Plan. Please upgrade in Settings > Billing to add cashier and manager accounts.`
         );
       }
 
@@ -327,6 +339,7 @@ export async function addStaffMember(
         name: r.full_name,
         email: r.email,
         role: r.role as UserRole,
+        temporaryPassword: generatedPassword || undefined,
       };
     });
 

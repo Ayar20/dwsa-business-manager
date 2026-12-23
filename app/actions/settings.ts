@@ -1,0 +1,391 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { withStore } from "@/lib/db";
+import { getSession, setSession } from "@/lib/auth/session";
+import { getClientBranding } from "@/lib/branding";
+import { hashPassword } from "@/app/actions/auth";
+import type { BusinessType, UserRole } from "@/types/database";
+import type { ReceiptContext } from "@/types/receipt";
+
+export interface StoreSettings {
+  name: string;
+  businessType: BusinessType;
+  currency: string;
+  address: string;
+  phone: string;
+  email: string;
+  logoUrl: string;
+}
+
+export interface UpdateSettingsInput {
+  name: string;
+  businessType: BusinessType;
+  currency: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  logoUrl?: string;
+}
+
+export interface AddStaffInput {
+  fullName: string;
+  email: string;
+  role: UserRole;
+  password?: string;
+}
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+export interface ActionResult<T> {
+  success: boolean;
+  data?: T;
+  error?: string;
+}
+
+const DEMO_STORE_ID = "00000000-0000-0000-0000-000000000001";
+
+/**
+ * Retrieves the store configuration and client branding details.
+ */
+export async function getStoreSettings(): Promise<StoreSettings> {
+  const session = await getSession();
+  const storeId = session?.storeId || DEMO_STORE_ID;
+  const brand = getClientBranding();
+
+  try {
+    const store = await withStore<StoreSettings | null>(storeId, async (client) => {
+      const res = await client.query<{
+        name: string;
+        business_type: string;
+        currency: string;
+        address?: string;
+        phone?: string;
+        email?: string;
+        logo_url?: string;
+      }>(
+        `SELECT name, business_type, currency, address, phone, email, logo_url
+         FROM public.stores
+         WHERE id = $1
+         LIMIT 1`,
+        [storeId]
+      );
+
+      if (res.rows.length > 0) {
+        const row = res.rows[0];
+        return {
+          name: row.name || session?.storeName || brand.clientName,
+          businessType: (row.business_type as BusinessType) || session?.businessType || "provision",
+          currency: row.currency || session?.currency || brand.currency,
+          address: row.address || session?.address || brand.address,
+          phone: row.phone || session?.phone || brand.phone,
+          email: row.email || session?.email || brand.email,
+          logoUrl: row.logo_url || session?.logoUrl || brand.logoPath,
+        };
+      }
+      return null;
+    });
+
+    if (store) return store;
+  } catch (err) {
+    console.warn("[getStoreSettings] DB notice (using session/brand fallback):", err);
+  }
+
+  return {
+    name: session?.storeName || brand.clientName,
+    businessType: (session?.businessType as BusinessType) || "provision",
+    currency: session?.currency || brand.currency,
+    address: session?.address || brand.address,
+    phone: session?.phone || brand.phone,
+    email: session?.email || brand.email,
+    logoUrl: session?.logoUrl || brand.logoPath,
+  };
+}
+
+const DEFAULT_LOGO_PATH = "/icon-192.png";
+const TRUSTED_LOGO_HOST_SUFFIXES = [
+  "dwsabizmanager.xyz",
+  ".dwsabizmanager.xyz",
+  ".vercel-storage.com",
+  ".public.blob.vercel-storage.com",
+];
+
+function sanitizeLogoUrl(raw?: string): string {
+  const value = (raw || "").trim();
+  if (!value) return DEFAULT_LOGO_PATH;
+
+  // Allow safe bitmap data URLs (block SVG/HTML data URLs)
+  if (/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)) {
+    return value;
+  }
+
+  // Allow safe local paths (reject protocol-relative '//' or backslashes)
+  if (value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) {
+    return value;
+  }
+
+  // Allow only trusted HTTPS origins
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:") {
+      const host = parsed.hostname.toLowerCase();
+      if (
+        TRUSTED_LOGO_HOST_SUFFIXES.some((suffix) =>
+          suffix.startsWith(".") ? host.endsWith(suffix) : host === suffix
+        )
+      ) {
+        return parsed.toString();
+      }
+    }
+  } catch {
+    // Fall through to default
+  }
+
+  return DEFAULT_LOGO_PATH;
+}
+
+/**
+ * Updates store details, company name, address, and client branding.
+ * Strictly restricted to business owners (RBAC).
+ */
+export async function updateStoreSettings(
+  input: UpdateSettingsInput
+): Promise<ActionResult<boolean>> {
+  const session = await getSession();
+  if (!session?.storeId) {
+    return { success: false, error: "Unauthorized: Active session required." };
+  }
+  if (session.role !== "owner") {
+    return { success: false, error: "Forbidden: Only business owners can update store configuration and branding." };
+  }
+
+  const storeId = session.storeId;
+  const address = input.address || "";
+  const phone = input.phone || "";
+  const email = input.email || session?.email || "";
+  const logoUrl = sanitizeLogoUrl(input.logoUrl);
+
+  try {
+    await withStore(storeId, async (client) => {
+      await client.query(
+        `UPDATE public.stores
+         SET name = $1, business_type = $2, currency = $3,
+             address = $4, phone = $5, email = $6, logo_url = $7,
+             updated_at = NOW()
+         WHERE id = $8`,
+        [input.name, input.businessType, input.currency, address, phone, email, logoUrl, storeId]
+      );
+    });
+
+    if (session) {
+      // Use clean URL in session cookie to avoid exceeding HTTP 4KB cookie limits with Base64 data
+      const sessionLogo = logoUrl.startsWith("data:")
+        ? `/api/store/logo?v=${Date.now()}`
+        : logoUrl;
+
+      await setSession({
+        ...session,
+        storeName: input.name,
+        businessType: input.businessType,
+        currency: input.currency,
+        address,
+        phone,
+        logoUrl: sessionLogo,
+      });
+    }
+
+    revalidatePath("/settings");
+    revalidatePath("/reports");
+    revalidatePath("/transactions");
+    revalidatePath("/");
+
+    return { success: true, data: true };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "DB update error";
+    console.warn("[updateStoreSettings] Fallback mode:", message);
+
+    if (session) {
+      // Use clean URL in session cookie to avoid exceeding HTTP 4KB cookie limits with Base64 data
+      const sessionLogo = logoUrl.startsWith("data:")
+        ? `/api/store/logo?v=${Date.now()}`
+        : logoUrl;
+
+      await setSession({
+        ...session,
+        storeName: input.name,
+        businessType: input.businessType,
+        currency: input.currency,
+        address,
+        phone,
+        logoUrl: sessionLogo,
+      });
+    }
+
+    revalidatePath("/settings");
+    revalidatePath("/reports");
+    revalidatePath("/transactions");
+    revalidatePath("/");
+
+    return { success: true, data: true };
+  }
+}
+
+/**
+ * Fetch staff users for the current store.
+ */
+export async function getTeamMembers(): Promise<StaffMember[]> {
+  const session = await getSession();
+  const storeId = session?.storeId || DEMO_STORE_ID;
+
+  try {
+    const members = await withStore<StaffMember[]>(storeId, async (client) => {
+      const res = await client.query<{ id: string; full_name: string; email: string; role: string }>(
+        `SELECT id, full_name, email, role FROM public.users 
+         WHERE store_id = $1 
+         ORDER BY role ASC, created_at ASC`,
+        [storeId]
+      );
+      return res.rows.map((r) => ({
+        id: r.id,
+        name: r.full_name,
+        email: r.email,
+        role: r.role as UserRole,
+      }));
+    });
+
+    if (members) {
+      return members;
+    }
+  } catch (err) {
+    console.warn("[getTeamMembers] DB notice:", err);
+  }
+
+  if (process.env.NODE_ENV !== "production" && storeId === DEMO_STORE_ID) {
+    return [
+      {
+        id: "usr-1",
+        name: session?.fullName || "Store Owner",
+        role: "owner",
+        email: session?.email || "owner@store.com",
+      },
+    ];
+  }
+
+  return [];
+}
+
+/**
+ * Add a new staff user to the tenant store.
+ * Strictly restricted to business owners (RBAC).
+ * Passwords are cryptographically hashed using scrypt — never stored plaintext.
+ */
+export async function addStaffMember(
+  input: AddStaffInput
+): Promise<ActionResult<StaffMember>> {
+  const session = await getSession();
+  if (!session?.storeId) {
+    return { success: false, error: "Unauthorized: Active session required." };
+  }
+  if (session.role !== "owner") {
+    return { success: false, error: "Forbidden: Only business owners can invite staff members." };
+  }
+
+  const storeId = session.storeId;
+  const rawPassword = input.password || "staff123";
+
+  try {
+    const passwordHash = await hashPassword(rawPassword);
+
+    const newMember = await withStore<StaffMember>(storeId, async (client) => {
+      // Enforce Pro plan tier for multi-staff accounts
+      const subRes = await client.query<{ plan_tier: string }>(
+        `SELECT plan_tier FROM public.subscriptions WHERE store_id = $1 LIMIT 1`,
+        [storeId]
+      );
+      const planTier = subRes.rows[0]?.plan_tier || "starter";
+      const isEligibleForStaff = planTier === "growth" || planTier === "enterprise" || planTier === "pro";
+      if (!isEligibleForStaff) {
+        throw new Error(
+          "Multi-staff delegation requires the Growth Plan (₦9,500/mo) or Enterprise Plan. Please upgrade in Settings > Billing to add cashier and manager accounts."
+        );
+      }
+
+      const res = await client.query<{ id: string; full_name: string; email: string; role: string }>(
+        `INSERT INTO public.users (store_id, full_name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, full_name, email, role`,
+        [storeId, input.fullName.trim(), input.email.toLowerCase().trim(), passwordHash, input.role]
+      );
+      const r = res.rows[0];
+      return {
+        id: r.id,
+        name: r.full_name,
+        email: r.email,
+        role: r.role as UserRole,
+      };
+    });
+
+    revalidatePath("/settings");
+    return { success: true, data: newMember };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to add staff";
+    console.warn("[addStaffMember] Notice:", message);
+    return { success: false, error: message };
+  }
+}
+
+/**
+ * Remove a staff member from the store.
+ * Strictly restricted to business owners (RBAC).
+ */
+export async function removeStaffMember(
+  userId: string
+): Promise<ActionResult<boolean>> {
+  const session = await getSession();
+  if (!session?.storeId) {
+    return { success: false, error: "Unauthorized: Active session required." };
+  }
+  if (session.role !== "owner") {
+    return { success: false, error: "Forbidden: Only business owners can remove staff members." };
+  }
+
+  const storeId = session.storeId;
+
+  try {
+    await withStore(storeId, async (client) => {
+      await client.query(
+        `DELETE FROM public.users WHERE id = $1 AND store_id = $2 AND role != 'owner'`,
+        [userId, storeId]
+      );
+    });
+
+    revalidatePath("/settings");
+    return { success: true, data: true };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to delete staff";
+    console.warn("[removeStaffMember] Notice:", message);
+    return { success: false, error: message };
+  }
+}
+
+/**
+ * Retrieves the contextual store and active session data needed to render a receipt.
+ */
+export async function getReceiptContext(): Promise<ReceiptContext> {
+  const settings = await getStoreSettings();
+  const session = await getSession();
+  return {
+    storeName: settings.name,
+    address: settings.address,
+    phone: settings.phone,
+    email: settings.email,
+    logoUrl: settings.logoUrl,
+    currency: settings.currency,
+    cashierName: session?.fullName || "Store Cashier",
+  };
+}

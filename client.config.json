@@ -1,0 +1,11 @@
+{
+    "clientName":  "Mama Chidinma Provisions",
+    "shortName":  "Chidinma Store",
+    "businessType":  "provision",
+    "address":  "Plot 12 Commercial Avenue, Yaba, Lagos, Nigeria",
+    "phone":  "+234 802 345 6789",
+    "email":  "contact@mamachidinma.ng",
+    "currency":  "NGN",
+    "logoPath":  "/icon-192.png",
+    "description":  "Multi-tenant retail and stock management suite for micro-businesses."
+}

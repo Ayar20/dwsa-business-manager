@@ -1,0 +1,284 @@
+/**
+ * Paystack Payment Gateway & Subscription Utility for DWSA Business Manager
+ * Supports Card, Bank Transfer (Virtual Account), and USSD.
+ */
+
+export interface PaystackInitializeOptions {
+  email: string;
+  amountKobo: number;
+  currency?: string;
+  callbackUrl: string;
+  metadata: {
+    store_id: string;
+    store_name: string;
+    plan_tier: string;
+    interval: string;
+    user_id: string;
+  };
+  channels?: string[];
+}
+
+export interface PaystackInitResponse {
+  status: boolean;
+  message: string;
+  data?: {
+    authorization_url: string;
+    access_code: string;
+    reference: string;
+  };
+}
+
+export interface PaystackVerifyResponse {
+  status: boolean;
+  message: string;
+  data?: {
+    id: number;
+    status: string; // 'success' | 'failed' | 'abandoned'
+    reference: string;
+    amount: number;
+    currency: string;
+    paid_at: string;
+    channel: string;
+    customer: {
+      id: number;
+      customer_code: string;
+      email: string;
+    };
+    authorization?: {
+      authorization_code: string;
+      bin: string;
+      last4: string;
+      exp_month: string;
+      exp_year: string;
+      card_type: string;
+      bank: string;
+      brand: string;
+      reusable: boolean;
+    };
+    metadata?: {
+      store_id?: string;
+      store_name?: string;
+      plan_tier?: string;
+      interval?: string;
+      user_id?: string;
+    };
+  };
+}
+
+export const PLAN_PRICING = {
+  starter: {
+    name: "Starter Plan",
+    monthly: 4500, // NGN 4,500/mo
+    annually: 45000, // NGN 45,000/yr (save ₦9,000)
+    features: [
+      "1 Owner Station & POS Counter",
+      "Barcode & QR Code Scanner",
+      "Paystack Live POS & Direct Bank Payout",
+      "Unlimited Digital WhatsApp Receipts",
+      "Thermal ESC/POS 58mm/80mm Printing",
+      "Daily Cashier Shift Close & Z-Report",
+      "Debtors Book & Customer Credit Tracking",
+    ],
+  },
+  growth: {
+    name: "Growth Plan",
+    monthly: 9500, // NGN 9,500/mo
+    annually: 95000, // NGN 95,000/yr (save ₦19,000)
+    features: [
+      "Everything in Starter Plan, plus:",
+      "Multi-Staff & Cashier Accounts (Up to 5)",
+      "Supplier Management & Restock Invoices",
+      "Smart Reorder Engine & WhatsApp PO Sheets",
+      "Customer VIP Loyalty & Purchase History",
+      "Multi-Store / Branch Switcher (Up to 3)",
+      "Full P&L Analytics, COGS & Margin Feeds",
+      "Priority Email & WhatsApp Support",
+    ],
+  },
+  enterprise: {
+    name: "Enterprise Plan",
+    monthly: 24500, // NGN 24,500/mo
+    annually: 245000, // NGN 245,000/yr (save ₦49,000)
+    features: [
+      "Everything in Growth Plan, plus:",
+      "Unlimited Cashier Stations & Staff Roles",
+      "Unlimited Branches & Multi-Location Sync",
+      "Multi-Terminal POS Hardware Integration",
+      "Consolidated Multi-Branch Master Reporting",
+      "Custom Subaccount Split & Payout Rules",
+      "Dedicated Account Manager & Phone Onboarding",
+      "99.9% Uptime SLA & Priority Cloud Backups",
+    ],
+  },
+  pro: {
+    name: "Growth Plan (Legacy Pro)",
+    monthly: 9500,
+    annually: 95000,
+    features: [
+      "Multi-Staff & Cashier Accounts",
+      "Supplier Management & Restock Invoices",
+      "Smart Reorder Engine & WhatsApp PO Sheets",
+      "Customer VIP Loyalty & History",
+      "Multi-Store / Branch Switcher",
+      "Full P&L Analytics & Audit Feeds",
+    ],
+  },
+} as const;
+
+export function getPaystackSecretKey(): string | null {
+  return process.env.PAYSTACK_SECRET_KEY || null;
+}
+
+export function getPaystackPublicKey(): string {
+  return (
+    process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY ||
+    process.env.PAYSTACK_PUBLIC_KEY ||
+    "pk_test_sample_dwsa_key"
+  );
+}
+
+/**
+ * Initializes a Paystack checkout transaction.
+ * Returns the authorization URL to redirect the user to Paystack.
+ */
+export async function initializeTransaction(
+  options: PaystackInitializeOptions
+): Promise<PaystackInitResponse> {
+  const secretKey = getPaystackSecretKey();
+
+  // If secret key is not configured: reject in production, allow simulation only in dev
+  if (!secretKey) {
+    if (process.env.NODE_ENV === "production") {
+      return {
+        status: false,
+        message: "Payment gateway error: PAYSTACK_SECRET_KEY is not configured.",
+      };
+    }
+    const mockRef = `sim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return {
+      status: true,
+      message: "Simulation mode (No PAYSTACK_SECRET_KEY set in environment)",
+      data: {
+        authorization_url: `${options.callbackUrl}&reference=${mockRef}&simulated=true`,
+        access_code: "mock_access_code",
+        reference: mockRef,
+      },
+    };
+  }
+
+  const response = await fetch("https://api.paystack.co/transaction/initialize", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${secretKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      email: options.email,
+      amount: options.amountKobo,
+      currency: options.currency || "NGN",
+      callback_url: options.callbackUrl,
+      metadata: options.metadata,
+      channels: options.channels || ["card", "bank", "ussd", "qr", "bank_transfer"],
+    }),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error("[Paystack] Initialize transaction error:", errorText);
+    return {
+      status: false,
+      message: `Paystack error: ${response.statusText}`,
+    };
+  }
+
+  const data = (await response.json()) as PaystackInitResponse;
+  return data;
+}
+
+/**
+ * Verifies a transaction reference directly with Paystack.
+ */
+export async function verifyTransaction(
+  reference: string
+): Promise<PaystackVerifyResponse> {
+  const secretKey = getPaystackSecretKey();
+
+  // Handle simulation mode: strictly blocked in production
+  if (reference.startsWith("sim_")) {
+    if (process.env.NODE_ENV === "production") {
+      return {
+        status: false,
+        message: "Simulated payment references are rejected in production.",
+      };
+    }
+    return {
+      status: true,
+      message: "Simulated verification successful (Development Mode)",
+      data: {
+        id: 999999,
+        status: "success",
+        reference,
+        amount: 450000,
+        currency: "NGN",
+        paid_at: new Date().toISOString(),
+        channel: "card",
+        customer: {
+          id: 1,
+          customer_code: "CUS_simulated",
+          email: "owner@store.com",
+        },
+      },
+    };
+  }
+
+  if (!secretKey) {
+    if (process.env.NODE_ENV === "production") {
+      return {
+        status: false,
+        message: "PAYSTACK_SECRET_KEY is not configured.",
+      };
+    }
+    return {
+      status: true,
+      message: "Simulated verification successful (No Secret Key)",
+      data: {
+        id: 999999,
+        status: "success",
+        reference,
+        amount: 450000,
+        currency: "NGN",
+        paid_at: new Date().toISOString(),
+        channel: "card",
+        customer: {
+          id: 1,
+          customer_code: "CUS_simulated",
+          email: "owner@store.com",
+        },
+      },
+    };
+  }
+
+  const response = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        "Content-Type": "application/json",
+      },
+      cache: "no-store",
+    }
+  );
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error("[Paystack] Verification error:", errorText);
+    return {
+      status: false,
+      message: `Failed to verify reference: ${response.statusText}`,
+    };
+  }
+
+  const data = (await response.json()) as PaystackVerifyResponse;
+  return data;
+}

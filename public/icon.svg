@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#064e3b" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#emeraldGrad)" />
+  <g fill="none" stroke="#ffffff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" transform="translate(106, 106)">
+    <!-- Store Roof -->
+    <path d="M15 90 L150 15 L285 90 Z" fill="#ffffff" fill-opacity="0.15" />
+    <!-- Pillars & Base -->
+    <rect x="35" y="90" width="230" height="180" rx="12" />
+    <!-- Store Awning -->
+    <path d="M15 90 L285 90" />
+    <path d="M45 90 L45 150" />
+    <path d="M105 90 L105 150" />
+    <path d="M165 90 L165 150" />
+    <path d="M225 90 L225 150" />
+    <path d="M255 90 L255 150" />
+    <!-- Door -->
+    <rect x="110" y="170" width="80" height="100" rx="6" fill="#ffffff" fill-opacity="0.3" />
+  </g>
+</svg>

@@ -14,12 +14,15 @@ import {
 import { formatCurrency } from "@/lib/utils";
 import type { Transaction } from "@/types/database";
 import type { ReceiptData, ReceiptContext, PaymentMethod } from "@/types/receipt";
-import { getTransactions, voidTransaction } from "@/app/actions/transactions";
+import { getTransactionsResult, voidTransaction } from "@/app/actions/transactions";
+import { formatLagosDate, formatLagosTime } from "@/lib/lagos-date";
 import { getReceiptContext } from "@/app/actions/settings";
 import { ReceiptModal } from "@/components/receipt/ReceiptModal";
 
 export default function TransactionsPage() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [isOwner, setIsOwner] = useState(false);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState<"all" | "income" | "expense">("all");
   const [filterPaymentMethod, setFilterPaymentMethod] = useState<string>("all");
@@ -36,9 +39,15 @@ export default function TransactionsPage() {
       if (active) setReceiptContext(ctx);
     });
 
-    getTransactions().then((data) => {
+    getTransactionsResult().then((res) => {
+      if (!active) return;
+      setIsOwner(res.isOwner);
+      if (res.success) setTransactions(res.data);
+      else setError(res.error || "Could not load ledger entries.");
+      setLoading(false);
+    }).catch(() => {
       if (active) {
-        setTransactions(data);
+        setError("Could not load ledger entries. Check your connection and try again.");
         setLoading(false);
       }
     });
@@ -48,27 +57,17 @@ export default function TransactionsPage() {
   }, []);
 
   const openReceiptForTransaction = (tx: Transaction) => {
+    if (!tx.receipt_number) return;
     const amountNum = Number(tx.amount);
-    const receiptNum = tx.id.startsWith("tx-")
-      ? `REC-${tx.id.replace("tx-", "00")}`
-      : `REC-${tx.id.replace(/-/g, "").slice(0, 8).toUpperCase()}`;
-
-    const txDateStr = tx.date
-      ? typeof tx.date === "string"
-        ? tx.date.split("T")[0]
-        : new Date(tx.date).toISOString().split("T")[0]
-      : "";
-
+    const items = tx.items_json && tx.items_json.length > 0
+      ? tx.items_json
+      : [{ name: tx.description || tx.category, quantity: 1, unitPrice: amountNum, total: amountNum }];
+    const subtotal = items.reduce((sum, i) => sum + Number(i.total || 0), 0);
     const receipt: ReceiptData = {
-      receiptNumber: receiptNum,
-      date: txDateStr,
-      time: tx.created_at
-        ? new Date(tx.created_at).toLocaleTimeString("en-GB", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })
-        : "12:00",
-      storeName: receiptContext?.storeName || "My Retail Store",
+      receiptNumber: tx.receipt_number,
+      date: formatLagosDate(tx.date),
+      time: formatLagosTime(tx.created_at),
+      storeName: receiptContext?.storeName || "Store",
       storeAddress: receiptContext?.address,
       storePhone: receiptContext?.phone,
       storeEmail: receiptContext?.email,
@@ -76,19 +75,11 @@ export default function TransactionsPage() {
       currency: receiptContext?.currency || "NGN",
       cashierName: receiptContext?.cashierName || "Store Cashier",
       paymentMethod: (tx.payment_method as PaymentMethod) || "Cash",
-      items: [
-        {
-          name: tx.description || tx.category,
-          quantity: 1,
-          unitPrice: amountNum,
-          total: amountNum,
-        },
-      ],
-      subtotal: amountNum,
-      discount: 0,
+      items,
+      subtotal: Math.max(subtotal, amountNum),
+      discount: Math.max(0, subtotal - amountNum),
       total: amountNum,
     };
-
     setSelectedReceipt(receipt);
     setIsReceiptOpen(true);
   };
@@ -107,12 +98,17 @@ export default function TransactionsPage() {
     return matchesType && matchesDate && matchesPayment;
   });
 
-  const handleVoid = (id: string, description: string) => {
+  const handleVoid = async (id: string, description: string) => {
     if (!confirm(`Are you sure you want to void this transaction entry: "${description}"?`)) {
       return;
     }
-    setTransactions((prev) => prev.filter((t) => t.id !== id));
-    voidTransaction(id);
+    setError("");
+    const res = await voidTransaction(id).catch(() => null);
+    if (res?.success) {
+      setTransactions((prev) => prev.filter((t) => t.id !== id));
+    } else {
+      setError(res?.error || "Entry was not voided. Please try again.");
+    }
   };
 
   return (
@@ -146,6 +142,12 @@ export default function TransactionsPage() {
         </div>
       </div>
 
+      {error && (
+        <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+          {error}
+        </div>
+      )}
+
       {/* Filter Tabs & Date Filter */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="grid grid-cols-3 sm:flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800 text-center">
@@ -157,7 +159,7 @@ export default function TransactionsPage() {
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
             }`}
           >
-            All ({transactions.length})
+            All loaded ({transactions.length})
           </button>
           <button
             onClick={() => setFilterType("income")}
@@ -270,11 +272,7 @@ export default function TransactionsPage() {
                       </span>
                       <span>&bull;</span>
                       <span className="shrink-0">
-                        {tx.date
-                          ? typeof tx.date === "string"
-                            ? tx.date.split("T")[0]
-                            : new Date(tx.date).toISOString().split("T")[0]
-                          : ""}
+                        {formatLagosDate(tx.date)}
                       </span>
                       {tx.payment_method && (
                         <>
@@ -315,7 +313,7 @@ export default function TransactionsPage() {
                     </p>
                   </div>
 
-                  {tx.type === "income" && (
+                  {tx.type === "income" && tx.receipt_number && (
                     <button
                       type="button"
                       onClick={() => openReceiptForTransaction(tx)}
@@ -327,6 +325,7 @@ export default function TransactionsPage() {
                     </button>
                   )}
 
+                  {isOwner && !tx.items_json && (
                   <button
                     type="button"
                     onClick={() => handleVoid(tx.id, tx.description || tx.category)}
@@ -335,6 +334,7 @@ export default function TransactionsPage() {
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
+                  )}
                 </div>
               </div>
             ))}

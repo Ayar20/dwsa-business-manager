@@ -5,17 +5,15 @@ import {
   Users,
   Search,
   Phone,
-  Mail,
-  Award,
   Crown,
   DollarSign,
-  Calendar,
   MessageCircle,
-  ExternalLink,
   Loader2,
   Sparkles,
 } from "lucide-react";
-import { getCustomers } from "@/app/actions/customers";
+import { getCustomersResult, type CustomersResult } from "@/app/actions/customers";
+import { formatLagosDate } from "@/lib/lagos-date";
+import { normalizeWhatsAppNumber } from "@/lib/receipt";
 import type { Customer, VipTier } from "@/types/database";
 import { formatCurrency, cn } from "@/lib/utils";
 
@@ -49,19 +47,31 @@ const VIP_TIER_COLORS: Record<VipTier, { bg: string; text: string; border: strin
 
 export default function CustomersPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [totals, setTotals] = useState<CustomersResult["totals"] | null>(null);
+  const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedTier, setSelectedTier] = useState<string>("all");
 
   useEffect(() => {
-    getCustomers(200).then((data) => {
-      setCustomers(data);
-      setLoading(false);
-    });
+    getCustomersResult(200)
+      .then((res) => {
+        if (res.success) {
+          setCustomers(res.data);
+          setTotals(res.totals);
+        } else {
+          setError(res.error || "Could not load customers.");
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        setError("Could not load customers. Check your connection and try again.");
+        setLoading(false);
+      });
   }, []);
 
-  const totalSpendAll = customers.reduce((sum, c) => sum + c.total_spend, 0);
-  const totalPointsAll = customers.reduce((sum, c) => sum + c.loyalty_points, 0);
+  const totalSpendAll = totals?.lifetimeSpend ?? 0;
+  const totalPointsAll = totals?.loyaltyPoints ?? 0;
 
   const filtered = customers.filter((c) => {
     const term = searchTerm.toLowerCase();
@@ -88,6 +98,17 @@ export default function CustomersPage() {
         </div>
       </div>
 
+      {error && (
+        <div className="rounded-2xl border border-red-300 bg-red-50 p-4 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+          {error}
+        </div>
+      )}
+      {!error && totals && totals.customers > customers.length && (
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Showing the top {customers.length} of {totals.customers} customers by lifetime spend. Totals above cover all customers.
+        </p>
+      )}
+
       {/* Stats Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900 shadow-xs">
@@ -96,7 +117,7 @@ export default function CustomersPage() {
             <span>Total Customers</span>
           </div>
           <p className="mt-1 text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
-            {customers.length}
+            {totals?.customers ?? customers.length}
           </p>
           <span className="text-[10px] text-slate-400">Recorded at POS register</span>
         </div>
@@ -107,7 +128,7 @@ export default function CustomersPage() {
             <span>VIP Members</span>
           </div>
           <p className="mt-1 text-xl sm:text-2xl font-black text-slate-900 dark:text-white">
-            {customers.filter((c) => c.vip_tier !== "Regular").length}
+            {totals?.vipMembers ?? 0}
           </p>
           <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
             Bronze &bull; Silver &bull; Gold &bull; Platinum
@@ -176,7 +197,7 @@ export default function CustomersPage() {
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-7 w-7 animate-spin text-purple-600" />
         </div>
-      ) : filtered.length === 0 ? (
+      ) : error ? null : filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 p-10 text-center dark:border-slate-700">
           <Users className="mx-auto h-10 w-10 text-slate-400" />
           <h3 className="mt-2 text-sm font-bold text-slate-800 dark:text-slate-200">
@@ -244,7 +265,7 @@ export default function CustomersPage() {
                 {/* Actions */}
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
                   <span className="text-[10px] text-slate-400">
-                    Enrolled {new Date(customer.created_at).toLocaleDateString()}
+                    Enrolled {formatLagosDate(customer.created_at)}
                   </span>
                   <div className="flex items-center gap-1">
                     <a
@@ -255,7 +276,7 @@ export default function CustomersPage() {
                       <Phone className="h-4 w-4" />
                     </a>
                     <a
-                      href={`https://wa.me/${customer.phone.replace(/[^0-9]/g, "")}?text=Hello%20${encodeURIComponent(customer.full_name)},%20thank%20you%20for%20shopping%20with%20us!`}
+                      href={`https://wa.me/${normalizeWhatsAppNumber(customer.phone)}?text=Hello%20${encodeURIComponent(customer.full_name)},%20thank%20you%20for%20shopping%20with%20us!`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="rounded-lg p-1.5 text-slate-400 hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-400 transition-colors"

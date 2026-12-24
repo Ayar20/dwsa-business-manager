@@ -14,6 +14,7 @@ export function OfflineSyncBanner() {
   const [pendingSales, setPendingSales] = useState<QueuedOfflineSale[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncedCount, setSyncedCount] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState("");
 
   const refreshPending = useCallback(async () => {
     const list = await getPendingOfflineSales();
@@ -26,19 +27,30 @@ export function OfflineSyncBanner() {
     if (list.length === 0) return;
 
     setSyncing(true);
+    setSyncError("");
     let successCount = 0;
+    let firstError = "";
 
     for (const item of list) {
       try {
-        const res = await checkoutPOS(item.input);
+        // Replay with the original receipt reference so the server dedupes
+        // a sale that was actually recorded before the connection dropped.
+        const res = await checkoutPOS({
+          ...item.input,
+          clientReceiptNumber: item.input.clientReceiptNumber || item.receiptNumber,
+        });
         if (res.success) {
           await removeSyncedSale(item.id);
           successCount++;
+        } else if (!firstError) {
+          firstError = res.error || "A queued sale could not be recorded.";
         }
       } catch (err) {
         console.warn("[Offline Sync] Failed to sync order:", item.id, err);
+        if (!firstError) firstError = "Still offline or connection dropped during sync.";
       }
     }
+    if (firstError) setSyncError(firstError);
 
     setSyncing(false);
     await refreshPending();
@@ -85,6 +97,11 @@ export function OfflineSyncBanner() {
 
   return (
     <div className="flex items-center gap-2">
+      {syncError && pendingSales.length > 0 && (
+        <span className="max-w-[220px] truncate rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 dark:bg-red-950/60 dark:text-red-300 border border-red-200 dark:border-red-900" title={syncError}>
+          Sync issue: {syncError}
+        </span>
+      )}
       {syncedCount !== null && (
         <div className="flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 animate-in fade-in">
           <CheckCircle2 className="h-3.5 w-3.5" />

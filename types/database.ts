@@ -56,6 +56,8 @@ export interface Product {
   barcode?: string | null;
   expiry_date?: string | null;
   reorder_threshold?: number;
+  /** False when unit_cost was redacted for a staff (non-owner) session. */
+  cost_visible?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -68,6 +70,11 @@ export interface Transaction {
   amount: number;
   description: string | null;
   payment_method?: string | null;
+  receipt_number?: string | null;
+  customer_phone?: string | null;
+  loyalty_points_earned?: number;
+  loyalty_points_redeemed?: number;
+  items_json?: Array<{ name: string; quantity: number; unitPrice: number; total: number }> | null;
   date: string;
   created_at: string;
   updated_at: string;

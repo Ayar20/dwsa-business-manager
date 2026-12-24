@@ -5,6 +5,7 @@ import Image from "next/image";
 import { CheckCircle2, ShieldCheck, ShieldAlert, ArrowLeft } from "lucide-react";
 import { sql } from "@/lib/db";
 import { formatCurrency } from "@/lib/utils";
+import { formatLagosDate } from "@/lib/lagos-date";
 import { getClientIp, checkRateLimit } from "@/lib/auth/rate-limit";
 
 interface PageProps {
@@ -16,10 +17,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "https://www.dwsabizmanager.xyz";
   return {
     title: `Digital Receipt #${receiptNumber} | DWSA Business Manager`,
-    description: `Official verified retail receipt #${receiptNumber}. Validated on DWSA Business Manager.`,
+    description: `Retail receipt #${receiptNumber} on DWSA Business Manager. Open to verify.`,
     openGraph: {
       title: `Digital Receipt #${receiptNumber}`,
-      description: `Official verified retail receipt #${receiptNumber}. Authenticated on DWSA Business Manager.`,
+      description: `Retail receipt #${receiptNumber} on DWSA Business Manager. Open to verify.`,
       url: `${baseUrl}/r/${receiptNumber}`,
       siteName: "DWSA Business Manager",
       type: "website",
@@ -72,6 +73,9 @@ export default async function PublicReceiptPage({ params }: PageProps) {
   }
 
   let receiptFound = false;
+  let lookupFailed = false;
+  let balanceOwing: number | null = null;
+  let lineItems: Array<{ name: string; quantity: number; total: number }> = [];
   let storeName = "";
   let storeAddress = "";
   let storePhone = "";
@@ -105,12 +109,19 @@ export default async function PublicReceiptPage({ params }: PageProps) {
       storeCurrency = String(t.currency || "NGN");
       storeLogo = String(t.logo_url || (t.store_id ? `/api/store/logo?storeId=${t.store_id}` : "/icon-192.png"));
       amount = Number(t.amount || 0);
-      date = t.date ? String(t.date).split("T")[0] : new Date().toISOString().split("T")[0];
-      description = String(t.description || "Retail Purchase");
+      date = t.date ? formatLagosDate(String(t.date).split("T")[0]) : "";
+      description = String(t.description || "");
+      if (Array.isArray(t.items_json)) {
+        lineItems = (t.items_json as Array<Record<string, unknown>>).map((i) => ({
+          name: String(i.name || "Item"),
+          quantity: Number(i.quantity || 1),
+          total: Number(i.total || 0),
+        }));
+      }
       customerPhone = t.customer_phone ? maskPhoneNumber(String(t.customer_phone)) : null;
-      paymentMethodLabel = t.payment_method ? String(t.payment_method) : "Cash";
+      paymentMethodLabel = t.payment_method ? String(t.payment_method) : null;
       loyaltyEarned = Number(t.loyalty_points_earned || 0);
-      status = paymentMethodLabel === "Credit" ? "Verified Credit Sale" : `Paid (${paymentMethodLabel})`;
+      status = paymentMethodLabel === "Credit" ? "Verified Credit Sale" : paymentMethodLabel ? `Paid (${paymentMethodLabel})` : "Verified Sale";
     } else {
       const credits = await sql`
         SELECT c.*, s.id as store_id, s.name as store_name, s.address, s.phone, s.currency, s.logo_url
@@ -129,18 +140,34 @@ export default async function PublicReceiptPage({ params }: PageProps) {
         storeCurrency = (c.currency as string) || "NGN";
         storeLogo = (c.logo_url as string) || (c.store_id ? `/api/store/logo?storeId=${c.store_id}` : "/icon-192.png");
         amount = Number(c.amount_due) || 0;
-        date = c.created_at ? String(c.created_at).split("T")[0] : new Date().toISOString().split("T")[0];
-        description = (c.description as string) || "Retail Purchase";
+        balanceOwing = Math.max(0, amount - (Number(c.amount_paid) || 0));
+        date = c.created_at ? formatLagosDate(String(c.created_at)) : "";
+        description = (c.description as string) || "";
         customerName = c.customer_name ? maskCustomerName(String(c.customer_name)) : null;
         customerPhone = c.customer_phone ? maskPhoneNumber(String(c.customer_phone)) : null;
         status = (c.status as string) === "settled" ? "Paid in Full" : "Verified Credit Sale";
       }
     }
   } catch (err) {
-    console.warn("[PublicReceipt] Error querying receipt:", err);
+    console.error("[PublicReceipt] Error querying receipt:", err);
+    lookupFailed = true;
   }
 
-  // If receipt is not found in database, fail securely with strict Green/Black/White theme
+  if (lookupFailed) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-200 p-6 text-center space-y-3">
+          <ShieldAlert className="mx-auto h-8 w-8 text-slate-500" />
+          <h1 className="text-base font-bold text-slate-900">Verification Temporarily Unavailable</h1>
+          <p className="text-xs text-slate-500">
+            We could not check receipt <span className="font-mono font-bold text-slate-800">#{receiptNumber}</span> right now.
+            This does not mean the receipt is invalid — please try again shortly.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   if (!receiptFound) {
     return (
       <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4">
@@ -253,7 +280,7 @@ export default async function PublicReceiptPage({ params }: PageProps) {
             </div>
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
               <span className="text-slate-400 block text-[10px] uppercase font-semibold">Date of Purchase</span>
-              <span className="font-bold text-slate-800">{date}</span>
+              <span className="font-bold text-slate-800">{date || "Not recorded"}</span>
             </div>
             {customerName && (
               <div className="col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
@@ -270,11 +297,33 @@ export default async function PublicReceiptPage({ params }: PageProps) {
             <div className="flex justify-between items-center text-xs text-slate-600">
               <span>Items / Particulars:</span>
             </div>
-            <p className="text-xs font-medium text-slate-800">{description}</p>
+            {lineItems.length > 0 ? (
+              <ul className="space-y-1">
+                {lineItems.map((item, idx) => (
+                  <li key={idx} className="flex justify-between gap-2 text-xs text-slate-800">
+                    <span>{item.quantity} x {item.name}</span>
+                    <span className="font-semibold">{formatCurrency(item.total, storeCurrency)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : description ? (
+              <p className="text-xs font-medium text-slate-800">{description}</p>
+            ) : (
+              <p className="text-xs text-slate-500">No item details recorded for this sale.</p>
+            )}
             <div className="border-t border-dashed border-slate-200 pt-3 flex justify-between items-center">
               <span className="text-xs font-bold text-slate-700 uppercase">Total Amount</span>
               <span className="text-lg font-black text-emerald-600">{formatCurrency(amount, storeCurrency)}</span>
             </div>
+            {balanceOwing !== null && balanceOwing > 0 && (
+              <div className="flex justify-between items-center">
+                <span className="text-xs font-bold text-red-600 uppercase">Balance Owing</span>
+                <span className="text-sm font-black text-red-600">{formatCurrency(balanceOwing, storeCurrency)}</span>
+              </div>
+            )}
+            {loyaltyEarned > 0 && (
+              <p className="text-[11px] text-purple-600 font-semibold">Loyalty points earned: {loyaltyEarned}</p>
+            )}
           </div>
 
           {/* Footer Guarantee */}

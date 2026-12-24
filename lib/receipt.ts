@@ -1,5 +1,6 @@
 import type { ReceiptData } from "@/types/receipt";
 import { formatCurrency } from "@/lib/utils";
+import { lagosToday } from "@/lib/lagos-date";
 
 const SAFE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
@@ -10,10 +11,8 @@ const SAFE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
  * Prevents automated ID enumeration while remaining easy to read and verify.
  */
 export function generateReceiptNumber(): string {
-  const now = new Date();
-  const yy = String(now.getFullYear()).slice(-2);
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const dd = String(now.getDate()).padStart(2, "0");
+  const [yyyy, mm, dd] = lagosToday().split("-");
+  const yy = yyyy.slice(-2);
 
   let slug = "";
   if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {

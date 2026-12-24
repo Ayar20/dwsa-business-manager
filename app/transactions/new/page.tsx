@@ -22,7 +22,7 @@ import { getProducts } from "@/app/actions/products";
 import { getReceiptContext } from "@/app/actions/settings";
 import type { Product } from "@/types/database";
 import type { ReceiptData, ReceiptContext, PaymentMethod } from "@/types/receipt";
-import { generateReceiptNumber } from "@/lib/receipt";
+import { lagosToday, lagosReceiptDateTime } from "@/lib/lagos-date";
 import { ReceiptModal } from "@/components/receipt/ReceiptModal";
 import { formatCurrency } from "@/lib/utils";
 
@@ -36,7 +36,7 @@ export default function NewTransactionPage() {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Sales");
   const [description, setDescription] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(lagosToday());
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Cash");
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -126,8 +126,8 @@ export default function NewTransactionPage() {
       });
 
       if (res.success) {
-        if (type === "income") {
-          const now = new Date();
+        if (type === "income" && res.data?.receipt_number) {
+          const { date: receiptDate, time: receiptTime } = lagosReceiptDateTime();
           const items =
             saleMode === "inventory" && selectedProduct
               ? [
@@ -148,17 +148,10 @@ export default function NewTransactionPage() {
                 ];
 
           const receipt: ReceiptData = {
-            receiptNumber: generateReceiptNumber(),
-            date: now.toLocaleDateString("en-GB", {
-              day: "2-digit",
-              month: "short",
-              year: "numeric",
-            }),
-            time: now.toLocaleTimeString("en-GB", {
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
-            storeName: receiptContext?.storeName || "Mama Chidinma Provisions",
+            receiptNumber: res.data.receipt_number,
+            date: receiptDate,
+            time: receiptTime,
+            storeName: receiptContext?.storeName || "Store",
             storeAddress: receiptContext?.address,
             storePhone: receiptContext?.phone,
             storeEmail: receiptContext?.email,
@@ -468,6 +461,7 @@ export default function NewTransactionPage() {
             <input
               id="date"
               type="date"
+              max={lagosToday()}
               value={date}
               onChange={(e) => setDate(e.target.value)}
               className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"

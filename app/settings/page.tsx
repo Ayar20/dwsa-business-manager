@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useTransition, useRef } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { 
   Building2, 
   Users, 
@@ -65,6 +66,9 @@ export default function SettingsPage() {
   const [logoUrl, setLogoUrl] = useState("/icon-192.png");
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [staffError, setStaffError] = useState("");
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const [isLoggingOut, startLogout] = useTransition();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -104,13 +108,15 @@ export default function SettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setLogoError("Please select an image file (PNG, JPG, WebP, or SVG).");
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) {
+      setLogoError("Please select a PNG, JPG, WebP, or GIF image. SVG logos are not supported.");
+      e.target.value = "";
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
       setLogoError("Logo file size exceeds 5MB. Please choose a smaller image.");
+      e.target.value = "";
       return;
     }
 
@@ -148,7 +154,7 @@ export default function SettingsPage() {
           setLogoUrl(dataUrl);
           setLogoUploading(false);
         } else {
-          setLogoUrl(event.target?.result as string);
+          setLogoError("Unable to process the image file. Try a PNG or JPG.");
           setLogoUploading(false);
         }
       };
@@ -163,6 +169,7 @@ export default function SettingsPage() {
       setLogoUploading(false);
     };
     reader.readAsDataURL(file);
+    e.target.value = "";
   };
 
   useEffect(() => {
@@ -172,7 +179,8 @@ export default function SettingsPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab");
-      if (
+      if (tabParam === "payout") setActiveTab("payouts");
+      else if (
         tabParam === "billing" ||
         tabParam === "staff" ||
         tabParam === "payouts" ||
@@ -230,6 +238,13 @@ export default function SettingsPage() {
     };
   }, []);
 
+  const selectTab = (tab: "profile" | "staff" | "payouts" | "billing") => {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tab);
+    window.history.replaceState(null, "", url.toString());
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const finalBusinessType = (
@@ -238,6 +253,8 @@ export default function SettingsPage() {
         : selectedCategoryType
     ) as BusinessType;
 
+    setSaveError("");
+    setSaved(false);
     startTransition(async () => {
       const res = await updateStoreSettings({
         name: storeName.trim(),
@@ -252,6 +269,8 @@ export default function SettingsPage() {
         setSaved(true);
         router.refresh();
         setTimeout(() => setSaved(false), 3000);
+      } else {
+        setSaveError(res.error || "Could not save. Nothing was changed — please try again.");
       }
     });
   };
@@ -260,12 +279,26 @@ export default function SettingsPage() {
     setTeamMembers((prev) => [...prev, newStaff]);
   };
 
-  const handleRemoveStaff = (memberId: string, memberName: string) => {
-    if (!confirm(`Are you sure you want to remove staff member "${memberName}"?`)) {
+  const handleRemoveStaff = async (memberId: string, memberName: string) => {
+    if (!confirm(`Remove "${memberName}"? They will lose access to this store immediately.`)) {
       return;
     }
+    setStaffError("");
+    setRemovingId(memberId);
+    const previous = teamMembers;
     setTeamMembers((prev) => prev.filter((m) => m.id !== memberId));
-    removeStaffMember(memberId);
+    try {
+      const res = await removeStaffMember(memberId);
+      if (!res.success) {
+        setTeamMembers(previous);
+        setStaffError(res.error || "Could not remove staff member.");
+      }
+    } catch {
+      setTeamMembers(previous);
+      setStaffError("Could not remove staff member. Please try again.");
+    } finally {
+      setRemovingId(null);
+    }
   };
 
   const hasTeamAccess =
@@ -303,15 +336,17 @@ export default function SettingsPage() {
         </button>
       </div>
 
-      {/* Settings Navigation Tabs */}
-      <div className="flex border-b border-slate-200 dark:border-slate-800 gap-1 sm:gap-2 overflow-x-auto no-scrollbar">
+      {/* Settings: vertical nav on desktop, scrollable row on mobile */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[230px_minmax(0,1fr)] lg:items-start">
+      <nav aria-label="Settings sections" className="flex lg:flex-col gap-1 sm:gap-2 overflow-x-auto no-scrollbar lg:overflow-visible lg:rounded-xl lg:border lg:border-slate-200 lg:bg-white lg:p-2 lg:shadow-sm lg:dark:border-slate-800 lg:dark:bg-slate-900 lg:sticky lg:top-4">
         <button
           type="button"
-          onClick={() => setActiveTab("profile")}
-          className={`inline-flex items-center gap-2 border-b-2 px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+          onClick={() => selectTab("profile")}
+          aria-current={activeTab === "profile" ? "page" : undefined}
+          className={`inline-flex items-center gap-2 rounded-xl px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 lg:w-full ${
             activeTab === "profile"
-              ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-              : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+              ? "bg-emerald-600 text-white shadow-sm"
+              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           }`}
         >
           <Building2 className="h-4 w-4" />
@@ -320,11 +355,12 @@ export default function SettingsPage() {
 
         <button
           type="button"
-          onClick={() => setActiveTab("staff")}
-          className={`inline-flex items-center gap-2 border-b-2 px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+          onClick={() => selectTab("staff")}
+          aria-current={activeTab === "staff" ? "page" : undefined}
+          className={`inline-flex items-center gap-2 rounded-xl px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 lg:w-full ${
             activeTab === "staff"
-              ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-              : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+              ? "bg-emerald-600 text-white shadow-sm"
+              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           }`}
         >
           <Users className="h-4 w-4" />
@@ -333,11 +369,12 @@ export default function SettingsPage() {
 
         <button
           type="button"
-          onClick={() => setActiveTab("payouts")}
-          className={`inline-flex items-center gap-2 border-b-2 px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+          onClick={() => selectTab("payouts")}
+          aria-current={activeTab === "payouts" ? "page" : undefined}
+          className={`inline-flex items-center gap-2 rounded-xl px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 lg:w-full ${
             activeTab === "payouts"
-              ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-              : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+              ? "bg-emerald-600 text-white shadow-sm"
+              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           }`}
         >
           <Landmark className="h-4 w-4" />
@@ -346,18 +383,26 @@ export default function SettingsPage() {
 
         <button
           type="button"
-          onClick={() => setActiveTab("billing")}
-          className={`inline-flex items-center gap-2 border-b-2 px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+          onClick={() => selectTab("billing")}
+          aria-current={activeTab === "billing" ? "page" : undefined}
+          className={`inline-flex items-center gap-2 rounded-xl px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 lg:w-full ${
             activeTab === "billing"
-              ? "border-emerald-600 text-emerald-600 dark:text-emerald-400"
-              : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+              ? "bg-emerald-600 text-white shadow-sm"
+              : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           }`}
         >
           <CreditCard className="h-4 w-4" />
           <span>Billing &amp; Subscription</span>
         </button>
-      </div>
-
+        <Link
+          href="/settings/security"
+          className="inline-flex items-center gap-2 rounded-xl px-3 sm:px-4 py-2.5 text-xs font-bold transition-all whitespace-nowrap shrink-0 lg:w-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+        >
+          <ShieldCheck className="h-4 w-4" />
+          <span>Security</span>
+        </Link>
+      </nav>
+      <div className="min-w-0">
       {loading ? (
         <div className="flex h-48 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
           <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
@@ -393,12 +438,12 @@ export default function SettingsPage() {
                 <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-300">
                   <Sparkles className="h-4 w-4 shrink-0 text-emerald-600" />
                   <span>
-                    <strong>Starter Plan:</strong> 1 Owner Station. Upgrade to <strong>Growth Plan</strong> to invite cashiers &amp; staff.
+                    <strong>Starter Plan:</strong> 1 Owner Station. Upgrade to <strong>Growth Plan (₦9,500/mo)</strong> to invite cashiers &amp; staff.
                   </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setActiveTab("billing")}
+                  onClick={() => selectTab("billing")}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-700 transition-all text-xs self-start sm:self-auto shrink-0 shadow-xs"
                 >
                   <span>Upgrade to Growth</span>
@@ -407,6 +452,16 @@ export default function SettingsPage() {
               </div>
             )}
 
+            {staffError && (
+              <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+                {staffError}
+              </div>
+            )}
+            {teamMembers.length === 0 && (
+              <p className="mt-4 text-xs text-slate-500 dark:text-slate-400">
+                No team members loaded. If you are the owner and expected to see staff here, refresh the page.
+              </p>
+            )}
             <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
               {teamMembers.map((member) => (
                 <div key={member.id} className="flex items-center justify-between py-3">
@@ -432,7 +487,8 @@ export default function SettingsPage() {
                       <button
                         type="button"
                         onClick={() => handleRemoveStaff(member.id, member.name)}
-                        aria-label="Remove staff"
+                        disabled={removingId === member.id}
+                        aria-label={`Remove ${member.name}`}
                         className="rounded p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                         title="Deactivate staff member"
                       >
@@ -473,6 +529,11 @@ export default function SettingsPage() {
           </div>
 
           <form className="mt-4 space-y-4" onSubmit={handleSave}>
+            {saveError && (
+              <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+                {saveError}
+              </div>
+            )}
             {saved && (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -504,7 +565,7 @@ export default function SettingsPage() {
                       type="file"
                       ref={fileInputRef}
                       onChange={handleLogoFileChange}
-                      accept="image/png, image/jpeg, image/webp, image/svg+xml"
+                      accept="image/png, image/jpeg, image/webp, image/gif"
                       className="hidden"
                     />
                     <button
@@ -534,7 +595,7 @@ export default function SettingsPage() {
                   </div>
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Supports PNG, JPG, WebP, or SVG. Your custom logo automatically brands the app header, sidebar, loading screens, and thermal/digital receipts.
+                    Supports PNG, JPG, WebP, or GIF. Your custom logo automatically brands the app header, sidebar, loading screens, and thermal/digital receipts.
                   </p>
 
                   {logoError && (
@@ -695,6 +756,9 @@ export default function SettingsPage() {
           </form>
         </div>
       )}
+
+      </div>
+      </div>
 
       {/* Add Staff Modal */}
       <AddStaffModal

@@ -35,7 +35,8 @@ export async function GET(request: NextRequest) {
       storeId = session?.storeId || null;
     }
 
-    if (!storeId) {
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!storeId || !UUID_RE.test(storeId)) {
       return NextResponse.redirect(new URL("/icon-192.png", request.url));
     }
 
@@ -60,13 +61,17 @@ export async function GET(request: NextRequest) {
           contentType = "image/png";
         }
 
+        // Cap decoded size (~1.5MB) so a stored blob cannot exhaust memory.
+        if (match[2].length > 2_000_000) {
+          return NextResponse.redirect(new URL("/icon-192.png", request.url));
+        }
         const buffer = Buffer.from(match[2], "base64");
         return new NextResponse(buffer, {
           headers: {
             "Content-Type": contentType,
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'",
-            "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+            "Cache-Control": "private, max-age=3600, stale-while-revalidate=86400",
             "Content-Length": buffer.length.toString(),
           },
         });
@@ -87,7 +92,8 @@ export async function GET(request: NextRequest) {
     if (
       trimmedPath.startsWith("/") &&
       !trimmedPath.startsWith("//") &&
-      !trimmedPath.includes("\\")
+      !trimmedPath.includes("\\") &&
+      !trimmedPath.startsWith("/api/store/logo")
     ) {
       return NextResponse.redirect(new URL(trimmedPath, request.url));
     }

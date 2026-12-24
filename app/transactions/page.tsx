@@ -23,6 +23,7 @@ export default function TransactionsPage() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [isOwner, setIsOwner] = useState(false);
   const [error, setError] = useState("");
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState<"all" | "income" | "expense">("all");
   const [filterPaymentMethod, setFilterPaymentMethod] = useState<string>("all");
@@ -39,10 +40,13 @@ export default function TransactionsPage() {
       if (active) setReceiptContext(ctx);
     });
 
-    getTransactionsResult().then((res) => {
+    getTransactionsResult({ limit: 200 }).then((res) => {
       if (!active) return;
       setIsOwner(res.isOwner);
-      if (res.success) setTransactions(res.data);
+      if (res.success) {
+        setTransactions(res.data);
+        setTruncated(Boolean(res.truncated));
+      }
       else setError(res.error || "Could not load ledger entries.");
       setLoading(false);
     }).catch(() => {
@@ -126,14 +130,14 @@ export default function TransactionsPage() {
 
         <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
           <Link
-            href="/transactions/new"
+            href="/transactions/new?type=income"
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 sm:px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 active:scale-95 transition-all text-center"
           >
             <PlusCircle className="h-4 w-4 shrink-0" />
             <span>Record Income</span>
           </Link>
           <Link
-            href="/transactions/new"
+            href="/transactions/new?type=expense"
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 sm:px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-black dark:bg-white dark:text-black dark:hover:bg-slate-100 active:scale-95 transition-all text-center"
           >
             <PlusCircle className="h-4 w-4 shrink-0" />
@@ -217,6 +221,12 @@ export default function TransactionsPage() {
           )}
         </div>
       </div>
+
+      {truncated && !error && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          Showing the most recent 200 entries. Use the date filter or the Reports export for older periods.
+        </div>
+      )}
 
       {/* Transactions List */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">

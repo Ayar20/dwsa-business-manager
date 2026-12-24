@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { sql } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { getPaystackSecretKey } from "@/lib/paystack";
+import { maskAccountNumber } from "@/lib/finance/csv";
 
 export interface NigerianBank {
   name: string;
@@ -98,6 +99,10 @@ export async function resolveBankAccount(
   accountNumber: string,
   bankCode: string
 ): Promise<BankResolveResult> {
+  const session = await getSession();
+  if (!session?.storeId || session.role !== "owner") {
+    return { success: false, error: "Only the store owner can verify settlement bank accounts." };
+  }
   const cleanAcc = accountNumber.trim().replace(/[^0-9]/g, "");
   const cleanBank = bankCode.trim();
 
@@ -110,17 +115,16 @@ export async function resolveBankAccount(
 
   const secretKey = getPaystackSecretKey();
   if (!secretKey) {
-    // In dev simulation, return a mock resolved name
+    // Never fake a verified account name.
     return {
-      success: true,
-      accountName: "MOCK VERIFIED ACCOUNT NAME",
-      accountNumber: cleanAcc,
+      success: false,
+      error: "Bank verification is not configured on the server yet. Please contact DWSA support.",
     };
   }
 
   try {
     const res = await fetch(
-      `https://api.paystack.co/bank/resolve?account_number=${cleanAcc}&bank_code=${cleanBank}`,
+      `https://api.paystack.co/bank/resolve?account_number=${cleanAcc}&bank_code=${encodeURIComponent(cleanBank)}`,
       {
         headers: { Authorization: `Bearer ${secretKey}` },
       }
@@ -169,12 +173,20 @@ export async function getStorePayoutSettings(): Promise<StorePayoutSettings | nu
     if (rows.length === 0) return null;
     const r = rows[0] as Record<string, unknown>;
 
+    const isOwner = session.role === "owner";
+    const rawAccount = r.payout_account_number ? String(r.payout_account_number) : null;
     return {
       bankCode: r.payout_bank_code ? String(r.payout_bank_code) : null,
       bankName: r.payout_bank_name ? String(r.payout_bank_name) : null,
-      accountNumber: r.payout_account_number ? String(r.payout_account_number) : null,
-      accountName: r.payout_account_name ? String(r.payout_account_name) : null,
-      subaccountCode: r.paystack_subaccount_code ? String(r.paystack_subaccount_code) : null,
+      // Bank PII: full number/name/subaccount only for the owner.
+      accountNumber: isOwner ? rawAccount : maskAccountNumber(rawAccount) || null,
+      accountName: isOwner
+        ? r.payout_account_name
+          ? String(r.payout_account_name)
+          : null
+        : null,
+      subaccountCode:
+        isOwner && r.paystack_subaccount_code ? String(r.paystack_subaccount_code) : null,
       isActive: Boolean(r.paystack_subaccount_active),
     };
   } catch (err) {

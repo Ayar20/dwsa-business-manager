@@ -67,6 +67,8 @@ export interface TransactionsResult {
   data: Transaction[];
   error?: string;
   isOwner: boolean;
+  /** True when more rows exist beyond the limit, so totals are partial. */
+  truncated?: boolean;
 }
 
 /** Ledger for the signed-in store only. No demo-store fallback. */
@@ -91,12 +93,17 @@ export async function getTransactionsResult(options?: {
         params.push(type);
         query += ` AND type = $${params.length}`;
       }
-      params.push(limit);
+      params.push(limit + 1);
       query += ` ORDER BY date DESC, created_at DESC LIMIT $${params.length}`;
       const res = await client.query<Record<string, unknown>>(query, params);
       return res.rows.map(normalizeTransaction);
     });
-    return { success: true, data, isOwner: isOwner(session) };
+    return {
+      success: true,
+      data: data.slice(0, limit),
+      truncated: data.length > limit,
+      isOwner: isOwner(session),
+    };
   } catch (err) {
     console.error("[getTransactions] Error:", err);
     return {

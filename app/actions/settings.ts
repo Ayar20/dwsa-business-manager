@@ -10,6 +10,7 @@ import { checkActiveSubscription, resolveBillingStoreId } from "@/lib/subscripti
 import { PLAN_PRICING, normalizePlanTier } from "@/lib/paystack";
 import type { BusinessType, UserRole } from "@/types/database";
 import type { ReceiptContext } from "@/types/receipt";
+import { maskEmail } from "@/lib/finance/csv";
 
 export interface StoreSettings {
   name: string;
@@ -53,15 +54,26 @@ export interface ActionResult<T> {
   error?: string;
 }
 
-const DEMO_STORE_ID = "00000000-0000-0000-0000-000000000001";
-
 /**
  * Retrieves the store configuration and client branding details.
  */
 export async function getStoreSettings(): Promise<StoreSettings> {
   const session = await getSession();
-  const storeId = session?.storeId || DEMO_STORE_ID;
   const brand = getClientBranding();
+  if (!session?.storeId) {
+    // Signed out: generic product branding only, never a tenant's details.
+    return {
+      name: brand.clientName,
+      businessType: (brand.businessType as BusinessType) || "provision",
+      currency: brand.currency,
+      address: "",
+      phone: "",
+      email: "",
+      logoUrl: brand.logoPath,
+    };
+  }
+  const storeId = session.storeId;
+  const isOwner = session.role === "owner";
 
   try {
     const store = await withStore<StoreSettings | null>(storeId, async (client) => {
@@ -87,9 +99,10 @@ export async function getStoreSettings(): Promise<StoreSettings> {
           name: row.name || session?.storeName || brand.clientName,
           businessType: (row.business_type as BusinessType) || session?.businessType || "provision",
           currency: row.currency || session?.currency || brand.currency,
-          address: row.address || session?.address || brand.address,
-          phone: row.phone || session?.phone || brand.phone,
-          email: row.email || session?.email || brand.email,
+          // Empty means empty: never substitute a placeholder address/phone.
+          address: row.address || session?.address || "",
+          phone: row.phone || session?.phone || "",
+          email: isOwner ? row.email || session?.email || "" : maskEmail(row.email || session?.email),
           logoUrl: row.logo_url || session?.logoUrl || brand.logoPath,
         };
       }
@@ -105,9 +118,9 @@ export async function getStoreSettings(): Promise<StoreSettings> {
     name: session?.storeName || brand.clientName,
     businessType: (session?.businessType as BusinessType) || "provision",
     currency: session?.currency || brand.currency,
-    address: session?.address || brand.address,
-    phone: session?.phone || brand.phone,
-    email: session?.email || brand.email,
+    address: session?.address || "",
+    phone: session?.phone || "",
+    email: isOwner ? session?.email || "" : maskEmail(session?.email),
     logoUrl: session?.logoUrl || brand.logoPath,
   };
 }
@@ -170,9 +183,26 @@ export async function updateStoreSettings(
   }
 
   const storeId = session.storeId;
-  const address = input.address || "";
-  const phone = input.phone || "";
-  const email = input.email || session?.email || "";
+  const name = (input.name || "").trim().slice(0, 120);
+  if (!name) return { success: false, error: "Store name is required." };
+  const businessType = String(input.businessType || "").trim().slice(0, 60);
+  if (!businessType) return { success: false, error: "Choose a business type." };
+  const currency = (input.currency || "").trim().toUpperCase();
+  if (!["NGN", "GHS", "KES", "USD"].includes(currency)) {
+    return { success: false, error: "Choose a supported currency." };
+  }
+  const address = (input.address || "").trim().slice(0, 300);
+  const phone = (input.phone || "").trim().slice(0, 30);
+  if (phone && !/^[+0-9][0-9\s()-]{6,29}$/.test(phone)) {
+    return { success: false, error: "Enter a valid phone number." };
+  }
+  const email = (input.email || session?.email || "").trim().slice(0, 160);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { success: false, error: "Enter a valid email address." };
+  }
+  if (input.logoUrl && input.logoUrl.length > 2_000_000) {
+    return { success: false, error: "Logo image is too large. Choose a smaller image." };
+  }
   const logoUrl = sanitizeLogoUrl(input.logoUrl);
 
   try {
@@ -183,7 +213,7 @@ export async function updateStoreSettings(
              address = $4, phone = $5, email = $6, logo_url = $7,
              updated_at = NOW()
          WHERE id = $8`,
-        [input.name, input.businessType, input.currency, address, phone, email, logoUrl, storeId]
+        [name, businessType, currency, address, phone, email, logoUrl, storeId]
       );
     });
 
@@ -195,9 +225,9 @@ export async function updateStoreSettings(
 
       await setSession({
         ...session,
-        storeName: input.name,
-        businessType: input.businessType,
-        currency: input.currency,
+        storeName: name,
+        businessType: businessType as BusinessType,
+        currency,
         address,
         phone,
         logoUrl: sessionLogo,
@@ -211,32 +241,13 @@ export async function updateStoreSettings(
 
     return { success: true, data: true };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "DB update error";
-    console.warn("[updateStoreSettings] Fallback mode:", message);
-
-    if (session) {
-      // Use clean URL in session cookie to avoid exceeding HTTP 4KB cookie limits with Base64 data
-      const sessionLogo = logoUrl.startsWith("data:")
-        ? `/api/store/logo?v=${Date.now()}`
-        : logoUrl;
-
-      await setSession({
-        ...session,
-        storeName: input.name,
-        businessType: input.businessType,
-        currency: input.currency,
-        address,
-        phone,
-        logoUrl: sessionLogo,
-      });
-    }
-
-    revalidatePath("/settings");
-    revalidatePath("/reports");
-    revalidatePath("/transactions");
-    revalidatePath("/");
-
-    return { success: true, data: true };
+    // Honest failure: do not update the session or claim success when the
+    // database write did not happen.
+    console.warn("[updateStoreSettings] DB error:", err instanceof Error ? err.message : err);
+    return {
+      success: false,
+      error: "Could not save store settings. Nothing was changed — please try again.",
+    };
   }
 }
 
@@ -245,7 +256,9 @@ export async function updateStoreSettings(
  */
 export async function getTeamMembers(): Promise<StaffMember[]> {
   const session = await getSession();
-  const storeId = session?.storeId || DEMO_STORE_ID;
+  // Staff emails are PII: only the owner manages/sees the team list.
+  if (!session?.storeId || session.role !== "owner") return [];
+  const storeId = session.storeId;
 
   try {
     const members = await withStore<StaffMember[]>(storeId, async (client) => {
@@ -270,16 +283,6 @@ export async function getTeamMembers(): Promise<StaffMember[]> {
     console.warn("[getTeamMembers] DB notice:", err);
   }
 
-  if (process.env.NODE_ENV !== "production" && storeId === DEMO_STORE_ID) {
-    return [
-      {
-        id: "usr-1",
-        name: session?.fullName || "Store Owner",
-        role: "owner",
-        email: session?.email || "owner@store.com",
-      },
-    ];
-  }
 
   return [];
 }
@@ -301,6 +304,18 @@ export async function addStaffMember(
   }
 
   const storeId = session.storeId;
+  const fullName = (input.fullName || "").trim().slice(0, 120);
+  const email = (input.email || "").trim().toLowerCase().slice(0, 160);
+  if (!fullName) return { success: false, error: "Enter the staff member's full name." };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { success: false, error: "Enter a valid staff email address." };
+  }
+  if (input.role !== "staff" && input.role !== "owner") {
+    return { success: false, error: "Role must be staff or co-owner." };
+  }
+  if (input.password && input.password.length < 8) {
+    return { success: false, error: "Password must be at least 8 characters." };
+  }
   const subscriptionError = await checkActiveSubscription();
   if (subscriptionError) return { success: false, error: subscriptionError };
 
@@ -331,7 +346,7 @@ export async function addStaffMember(
         `INSERT INTO public.users (store_id, full_name, email, password_hash, role)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, full_name, email, role`,
-        [storeId, input.fullName.trim(), input.email.toLowerCase().trim(), passwordHash, input.role]
+        [storeId, fullName, email, passwordHash, input.role]
       );
       const r = res.rows[0];
       return {
@@ -348,7 +363,11 @@ export async function addStaffMember(
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to add staff";
     console.warn("[addStaffMember] Notice:", message);
-    return { success: false, error: message };
+    if (/duplicate|unique|already exists/i.test(message)) {
+      return { success: false, error: "That email is already registered. Use a different email for this staff member." };
+    }
+    if (message.includes("Growth Plan")) return { success: false, error: message };
+    return { success: false, error: "Could not add staff member. Please try again." };
   }
 }
 
@@ -368,21 +387,45 @@ export async function removeStaffMember(
   }
 
   const storeId = session.storeId;
+  if (userId === session.userId) {
+    return { success: false, error: "You cannot remove your own account." };
+  }
 
   try {
-    await withStore(storeId, async (client) => {
-      await client.query(
-        `DELETE FROM public.users WHERE id = $1 AND store_id = $2 AND role != 'owner'`,
+    const deleted = await withStore(storeId, async (client) => {
+      const target = await client.query<{ role: string }>(
+        `SELECT role FROM public.users WHERE id = $1 AND store_id = $2`,
         [userId, storeId]
       );
+      if (target.rows.length === 0) return 0;
+      if (target.rows[0].role === "owner") {
+        const owners = await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE store_id = $1 AND role = 'owner'`,
+          [storeId]
+        );
+        if (owners.rows.length <= 1) {
+          throw new Error("LAST_OWNER");
+        }
+      }
+      const res = await client.query(
+        `DELETE FROM public.users WHERE id = $1 AND store_id = $2 RETURNING id`,
+        [userId, storeId]
+      );
+      return res.rows.length;
     });
+    if (deleted === 0) {
+      return { success: false, error: "Staff member not found in this store." };
+    }
 
     revalidatePath("/settings");
     return { success: true, data: true };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to delete staff";
     console.warn("[removeStaffMember] Notice:", message);
-    return { success: false, error: message };
+    if (message === "LAST_OWNER") {
+      return { success: false, error: "The store must keep at least one owner." };
+    }
+    return { success: false, error: "Could not remove staff member. Please try again." };
   }
 }
 

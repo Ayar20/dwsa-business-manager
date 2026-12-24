@@ -48,6 +48,12 @@ export default function NewTransactionPage() {
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
 
   useEffect(() => {
+    // Deep link: /transactions/new?type=expense opens on the expense form.
+    const typeParam = new URLSearchParams(window.location.search).get("type");
+    if (typeParam === "expense" || typeParam === "income") {
+      setType(typeParam);
+      setCategory(typeParam === "expense" ? "Other Expense" : "Sales");
+    }
     getReceiptContext().then((ctx) => {
       setReceiptContext(ctx);
     });

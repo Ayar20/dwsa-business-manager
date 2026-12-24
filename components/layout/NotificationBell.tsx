@@ -38,10 +38,21 @@ export function NotificationBell() {
 
   useEffect(() => {
     fetchAlerts();
-    // Poll every 3 minutes for fresh stock updates
-    const interval = setInterval(fetchAlerts, 180000);
+    // Poll every 3 minutes, but not while the tab is hidden.
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") fetchAlerts();
+    }, 180000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [isOpen]);
 
   // Close when clicking outside
   useEffect(() => {
@@ -59,6 +70,8 @@ export function NotificationBell() {
   }, [isOpen]);
 
   const totalAlerts = notifications?.totalAlertsCount ?? 0;
+  const alertsError = notifications?.error;
+  const alertsLoaded = notifications !== null && !alertsError;
   const lowStock = notifications?.lowStockItems ?? [];
   const expiring = notifications?.expiringItems ?? [];
   const noPayout = notifications ? !notifications.hasPayoutAccount : false;
@@ -74,6 +87,8 @@ export function NotificationBell() {
           if (!isOpen) fetchAlerts();
         }}
         aria-label="Store Notifications & Stock Alerts"
+        aria-expanded={isOpen}
+        aria-haspopup="true"
         title={
           totalAlerts > 0
             ? `${totalAlerts} active store alerts`
@@ -86,9 +101,9 @@ export function NotificationBell() {
           <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-black text-white shadow-xs animate-pulse">
             {totalAlerts > 9 ? "9+" : totalAlerts}
           </span>
-        ) : (
+        ) : alertsLoaded ? (
           <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-emerald-500" />
-        )}
+        ) : null}
       </button>
 
       {/* Dropdown Popover */}
@@ -135,7 +150,7 @@ export function NotificationBell() {
                       Configure your Nigerian bank to automatically receive POS card and transfer payouts.
                     </p>
                     <Link
-                      href="/settings?tab=payout"
+                      href="/settings?tab=payouts"
                       onClick={() => setIsOpen(false)}
                       className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-amber-900 dark:text-amber-300 hover:underline"
                     >
@@ -153,7 +168,7 @@ export function NotificationBell() {
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-red-700 dark:text-red-400">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>Low Stock Items ({lowStock.length})</span>
+                    <span>Low Stock Items ({notifications?.lowStockTotal ?? lowStock.length})</span>
                   </div>
                   <Link
                     href="/inventory"
@@ -201,7 +216,7 @@ export function NotificationBell() {
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-400">
                     <Clock className="h-3.5 w-3.5" />
-                    <span>Expiring Goods ({expiring.length})</span>
+                    <span>Expiring Goods ({notifications?.expiringTotal ?? expiring.length})</span>
                   </div>
                   <Link
                     href="/inventory"
@@ -226,8 +241,10 @@ export function NotificationBell() {
                         </p>
                       </div>
                       <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                        {item.daysRemaining <= 0
-                          ? "Expired"
+                        {item.daysRemaining < 0
+                          ? `Expired ${Math.abs(item.daysRemaining)}d ago`
+                          : item.daysRemaining === 0
+                          ? "Expires today"
                           : `${item.daysRemaining}d left`}
                       </span>
                     </div>
@@ -260,8 +277,21 @@ export function NotificationBell() {
               </div>
             )}
 
+            {(alertsError || !notifications) && (
+              <div className="py-8 text-center px-4">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  {alertsError ? "Alerts could not be loaded" : "Loading alerts..."}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  {alertsError
+                    ? "This does not mean everything is clear. Tap refresh to try again."
+                    : "Checking stock, expiry and settlement status."}
+                </p>
+              </div>
+            )}
+
             {/* Empty State */}
-            {totalAlerts === 0 && !hasDebtors && (
+            {alertsLoaded && totalAlerts === 0 && !hasDebtors && (
               <div className="py-8 text-center px-4">
                 <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400 mb-2">
                   <CheckCircle2 className="h-5 w-5" />

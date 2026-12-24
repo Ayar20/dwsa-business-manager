@@ -26,7 +26,8 @@ export interface OwnerBriefingOverview {
 
 export async function getTodayOwnerBriefing(): Promise<OwnerBriefingOverview | null> {
   const session = await getSession();
-  if (!session?.storeId) return null;
+  // Owner briefing contains full store finances + owner contacts: owner only.
+  if (!session?.storeId || session.role !== "owner") return null;
 
   const briefing = await generateStoreDailyBriefing(session.storeId);
   if (!briefing) return null;
@@ -64,26 +65,44 @@ export async function updateBriefingSettings(
     return { success: false, error: "Only business owners can configure nightly briefings." };
   }
 
+  const email = (input.email || "").trim().slice(0, 160);
+  const whatsapp = (input.whatsapp || "").trim().slice(0, 30);
+  const time = (input.time || "21:00").trim();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { success: false, error: "Enter a valid briefing email address." };
+  }
+  if (whatsapp && whatsapp.replace(/\D/g, "").length < 10) {
+    return { success: false, error: "Enter a valid WhatsApp number (with country code)." };
+  }
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+    return { success: false, error: "Briefing time must be HH:MM (24-hour, Lagos time)." };
+  }
+  if (input.enabled && !email && !whatsapp) {
+    return { success: false, error: "Add an email or WhatsApp number before enabling the nightly briefing." };
+  }
+
   try {
-    await sql`
+    const updated = await sql`
       UPDATE public.stores
       SET nightly_summary_enabled = ${Boolean(input.enabled)},
-          nightly_summary_time = ${input.time || "21:00"},
-          nightly_summary_email = ${input.email?.trim() || null},
-          nightly_summary_whatsapp = ${input.whatsapp?.trim() || null},
-          telegram_chat_id = ${input.telegramChatId?.trim() || null},
+          nightly_summary_time = ${time},
+          nightly_summary_email = ${email || null},
+          nightly_summary_whatsapp = ${whatsapp || null},
+          telegram_chat_id = ${(input.telegramChatId || "").trim().slice(0, 64) || null},
           updated_at = NOW()
       WHERE id = ${session.storeId}::UUID
+      RETURNING id
     `;
+    if (!updated || updated.length === 0) {
+      return { success: false, error: "Store not found. Nothing was saved." };
+    }
 
     revalidatePath("/settings");
     revalidatePath("/reports");
     return { success: true };
   } catch (err: unknown) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Failed to save briefing settings.",
-    };
+    console.warn("[updateBriefingSettings] DB error:", err instanceof Error ? err.message : err);
+    return { success: false, error: "Could not save briefing settings. Please try again." };
   }
 }
 
@@ -93,7 +112,9 @@ export async function sendTestOwnerBriefing(): Promise<{
   error?: string;
 }> {
   const session = await getSession();
-  if (!session?.storeId) return { success: false, error: "Unauthorized" };
+  if (!session?.storeId || session.role !== "owner") {
+    return { success: false, error: "Only the store owner can send the executive briefing." };
+  }
 
   const overview = await getTodayOwnerBriefing();
   if (!overview) return { success: false, error: "Could not generate briefing." };

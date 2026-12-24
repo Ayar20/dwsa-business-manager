@@ -2,6 +2,7 @@
 
 import { sql } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
+import { lagosToday, addDaysToDateString } from "@/lib/lagos-date";
 
 export interface LowStockNotificationItem {
   id: string;
@@ -20,26 +21,37 @@ export interface ExpiringNotificationItem {
 export interface StoreNotifications {
   lowStockItems: LowStockNotificationItem[];
   expiringItems: ExpiringNotificationItem[];
+  /** True totals (lists above are capped for display). */
+  lowStockTotal: number;
+  expiringTotal: number;
   hasPayoutAccount: boolean;
   unpaidDebtorsCount: number;
   unpaidDebtorsTotal: number;
   totalAlertsCount: number;
+  /** Set when alerts could not be loaded — never show "all clear" then. */
+  error?: string;
 }
+
+const EMPTY: StoreNotifications = {
+  lowStockItems: [],
+  expiringItems: [],
+  lowStockTotal: 0,
+  expiringTotal: 0,
+  hasPayoutAccount: true,
+  unpaidDebtorsCount: 0,
+  unpaidDebtorsTotal: 0,
+  totalAlertsCount: 0,
+};
 
 export async function getStoreNotifications(): Promise<StoreNotifications> {
   const session = await getSession();
-  if (!session?.storeId) {
-    return {
-      lowStockItems: [],
-      expiringItems: [],
-      hasPayoutAccount: true,
-      unpaidDebtorsCount: 0,
-      unpaidDebtorsTotal: 0,
-      totalAlertsCount: 0,
-    };
-  }
+  if (!session?.storeId) return { ...EMPTY };
 
   const storeId = session.storeId;
+  const isOwner = session.role === "owner";
+  // Expiry is judged on the Lagos calendar, not the database server's date.
+  const todayLagos = lagosToday();
+  const in30Days = addDaysToDateString(todayLagos, 30);
 
   try {
     // 1. Check Low Stock Items
@@ -53,6 +65,14 @@ export async function getStoreNotifications(): Promise<StoreNotifications> {
       LIMIT 8
     `;
 
+    const lowStockCountRows = await sql`
+      SELECT COUNT(*)::INT AS cnt FROM public.products
+      WHERE store_id = ${storeId}::UUID
+        AND COALESCE(is_service, FALSE) = FALSE
+        AND quantity <= COALESCE(reorder_threshold, 5)
+    `;
+    const lowStockTotal = Number((lowStockCountRows[0] as Record<string, unknown>)?.cnt || 0);
+
     const lowStockItems: LowStockNotificationItem[] = lowStockRows.map((r) => ({
       id: String((r as Record<string, unknown>).id),
       name: String((r as Record<string, unknown>).name),
@@ -63,15 +83,26 @@ export async function getStoreNotifications(): Promise<StoreNotifications> {
     // 2. Check Expiring Items (within next 30 days)
     const expiringRows = await sql`
       SELECT id, name, expiry_date::TEXT AS expiry_date,
-             (expiry_date::DATE - CURRENT_DATE) AS days_remaining
+             (expiry_date::DATE - ${todayLagos}::DATE) AS days_remaining
       FROM public.products
       WHERE store_id = ${storeId}::UUID
         AND COALESCE(is_service, FALSE) = FALSE
         AND expiry_date IS NOT NULL
-        AND expiry_date <= (CURRENT_DATE + INTERVAL '30 days')
+        AND expiry_date <= ${in30Days}::DATE
+        AND quantity > 0
       ORDER BY expiry_date ASC
       LIMIT 8
     `;
+
+    const expiringCountRows = await sql`
+      SELECT COUNT(*)::INT AS cnt FROM public.products
+      WHERE store_id = ${storeId}::UUID
+        AND COALESCE(is_service, FALSE) = FALSE
+        AND expiry_date IS NOT NULL
+        AND expiry_date <= ${in30Days}::DATE
+        AND quantity > 0
+    `;
+    const expiringTotal = Number((expiringCountRows[0] as Record<string, unknown>)?.cnt || 0);
 
     const expiringItems: ExpiringNotificationItem[] = expiringRows.map((r) => ({
       id: String((r as Record<string, unknown>).id),
@@ -87,9 +118,10 @@ export async function getStoreNotifications(): Promise<StoreNotifications> {
       WHERE id = ${storeId}::UUID
       LIMIT 1
     `;
-    const hasPayoutAccount = Boolean(
-      (storeRows[0] as Record<string, unknown>)?.paystack_subaccount_code
-    );
+    // Settlement-account status is owner finance info; staff don't see it.
+    const hasPayoutAccount = !isOwner
+      ? true
+      : Boolean((storeRows[0] as Record<string, unknown>)?.paystack_subaccount_code);
 
     // 4. Check Unpaid Debtors
     const debtorRows = await sql`
@@ -99,17 +131,21 @@ export async function getStoreNotifications(): Promise<StoreNotifications> {
       WHERE store_id = ${storeId}::UUID
         AND status <> 'settled'
     `;
-    const unpaidDebtorsCount = Number((debtorRows[0] as Record<string, unknown>)?.cnt || 0);
-    const unpaidDebtorsTotal = Number((debtorRows[0] as Record<string, unknown>)?.total || 0);
+    const unpaidDebtorsCount = isOwner
+      ? Number((debtorRows[0] as Record<string, unknown>)?.cnt || 0)
+      : 0;
+    const unpaidDebtorsTotal = isOwner
+      ? Number((debtorRows[0] as Record<string, unknown>)?.total || 0)
+      : 0;
 
     const totalAlertsCount =
-      lowStockItems.length +
-      expiringItems.length +
-      (hasPayoutAccount ? 0 : 1);
+      lowStockTotal + expiringTotal + (hasPayoutAccount ? 0 : 1);
 
     return {
       lowStockItems,
       expiringItems,
+      lowStockTotal,
+      expiringTotal,
       hasPayoutAccount,
       unpaidDebtorsCount,
       unpaidDebtorsTotal,
@@ -117,13 +153,6 @@ export async function getStoreNotifications(): Promise<StoreNotifications> {
     };
   } catch (error) {
     console.error("[getStoreNotifications] Error fetching alerts:", error);
-    return {
-      lowStockItems: [],
-      expiringItems: [],
-      hasPayoutAccount: true,
-      unpaidDebtorsCount: 0,
-      unpaidDebtorsTotal: 0,
-      totalAlertsCount: 0,
-    };
+    return { ...EMPTY, error: "Alerts could not be loaded." };
   }
 }

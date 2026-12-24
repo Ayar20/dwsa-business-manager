@@ -71,6 +71,9 @@ export default function RegisterPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    // Returning unverified owner (sent here from login): jump to code entry.
+    const verifyEmail = (params.get("verify") || "").trim().toLowerCase();
+    if (verifyEmail.includes("@")) setVerifyStepEmail(verifyEmail);
     const urlRef = (params.get("ref") || params.get("agent") || "").trim().toUpperCase();
     const savedRef = localStorage.getItem("dwsa_ref_code") || "";
     const initialRef = urlRef || savedRef;
@@ -128,7 +131,7 @@ export default function RegisterPage() {
       if (res.success && res.requiresVerification && res.email) {
         setVerifyStepEmail(res.email);
         if (!res.emailSent && res.error) {
-          setError(`Store created, but email could not be sent: ${res.error}`);
+          setError(res.error);
         }
       } else if (res.success) {
         router.push("/");
@@ -208,7 +211,7 @@ export default function RegisterPage() {
     startTransition(async () => {
       const res = await resendSetupCode(verifyStepEmail);
       if (res.success) {
-        setResendMessage("A new 6-digit code has been sent to your email.");
+        setResendMessage("If that email has a pending store setup, a new 6-digit code has been sent. It expires in 24 hours.");
       } else {
         setError(res.error || "Failed to resend code.");
       }
@@ -246,7 +249,7 @@ export default function RegisterPage() {
             Register Your Business
           </h1>
           <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
-            Set up your business store account in 60 seconds.
+            Create your store account and confirm your email to start the 7-day free trial.
           </p>
         </div>
 
@@ -379,8 +382,9 @@ export default function RegisterPage() {
                   Enter 6-Digit Verification Code
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  We sent a setup confirmation code to{" "}
+                  Enter the setup confirmation code sent to{" "}
                   <strong className="text-slate-900 dark:text-slate-200">{verifyStepEmail}</strong>.
+                  Codes expire after 24 hours — resend if yours has expired.
                 </p>
               </div>
 
@@ -564,7 +568,7 @@ export default function RegisterPage() {
                   type="password"
                   required
                   minLength={8}
-                  placeholder="At least 8 characters"
+                  placeholder="At least 10 characters"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
                 />
               </div>
@@ -607,7 +611,7 @@ export default function RegisterPage() {
               <span>{isPending ? "Setting Up 7-Day Trial..." : "Start 7-Day Free Trial"}</span>
             </button>
             <p className="mt-1 text-center text-[11px] text-slate-500 dark:text-slate-400">
-              Instant activation &bull; 7 days full access &bull; No credit card required
+              7-day free trial on Starter (₦4,500/month after) &bull; No card required &bull; Confirm your email to activate
             </p>
           </form>
           )}

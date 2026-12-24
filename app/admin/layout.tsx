@@ -19,9 +19,10 @@ export default async function AdminLayout({
     redirect("/login");
   }
 
-  const isSuperAdmin =
-    session.role === "superadmin" ||
-    Boolean(process.env.SUPERADMIN_EMAIL && session.email === process.env.SUPERADMIN_EMAIL);
+  // Role only: matching SUPERADMIN_EMAIL alone must not grant platform
+  // access to a tenant account registered with that email. Server actions
+  // additionally re-check the role in the database.
+  const isSuperAdmin = session.role === "superadmin";
 
   if (!isSuperAdmin) {
     redirect("/");

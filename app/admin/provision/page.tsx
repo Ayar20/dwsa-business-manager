@@ -17,7 +17,7 @@ export default function AdminProvisionPage() {
   const [newCurrency, setNewCurrency] = useState("NGN");
   const [newOwnerName, setNewOwnerName] = useState("");
   const [newOwnerEmail, setNewOwnerEmail] = useState("");
-  const [newOwnerPassword, setNewOwnerPassword] = useState("");
+  const [provisionReason, setProvisionReason] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [newAddress, setNewAddress] = useState("");
   const [provisionMessage, setProvisionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -35,7 +35,7 @@ export default function AdminProvisionPage() {
         currency: newCurrency,
         ownerName: newOwnerName,
         ownerEmail: newOwnerEmail,
-        password: newOwnerPassword || undefined,
+        reason: provisionReason,
         phone: newPhone || undefined,
         address: newAddress || undefined,
       });
@@ -43,12 +43,14 @@ export default function AdminProvisionPage() {
       if (res.success) {
         setProvisionMessage({
           type: "success",
-          text: `Tenant store "${newStoreName}" provisioned successfully with owner "${newOwnerEmail}".`,
+          text: res.data?.inviteEmailSent
+            ? `Store "${newStoreName}" created on a 7-day Starter trial. An invite email was sent to ${newOwnerEmail} so the owner can set their own password.`
+            : `Store "${newStoreName}" created on a 7-day Starter trial, but the invite email could not be sent. Ask the owner to use "Forgot password" with ${newOwnerEmail}.`,
         });
         setNewStoreName("");
         setNewOwnerName("");
         setNewOwnerEmail("");
-        setNewOwnerPassword("");
+        setProvisionReason("");
         setNewPhone("");
         setNewAddress("");
       } else {
@@ -75,7 +77,7 @@ export default function AdminProvisionPage() {
           <span>Provision New Tenant Store</span>
         </h1>
         <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-          Onboard a new retail or service store with isolated tenant credentials and password hashing.
+          Creates a store on the standard 7-day Starter trial. The owner sets their own password from an emailed invite link — no shared password is created. Reason required and audit-logged.
         </p>
       </div>
 
@@ -180,7 +182,7 @@ export default function AdminProvisionPage() {
 
           <div className="border-t border-slate-800 pt-4">
             <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-3">
-              Initial Owner Credentials
+              Store Owner
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -215,13 +217,15 @@ export default function AdminProvisionPage() {
 
             <div className="mt-4">
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Initial Password (Optional &mdash; random password generated if blank)
+                Reason for provisioning (required, audit-logged) *
               </label>
-              <input
-                type="password"
-                value={newOwnerPassword}
-                onChange={(e) => setNewOwnerPassword(e.target.value)}
-                placeholder="Enter minimum 8 characters"
+              <textarea
+                required
+                minLength={8}
+                rows={2}
+                value={provisionReason}
+                onChange={(e) => setProvisionReason(e.target.value)}
+                placeholder="e.g. Onboarding call with owner, agent DWSA-XXXX sale"
                 className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
               />
             </div>
@@ -240,7 +244,7 @@ export default function AdminProvisionPage() {
             ) : (
               <>
                 <Plus className="h-4 w-4" />
-                <span>Provision Store &amp; Create Credentials</span>
+                <span>Provision Store &amp; Email Owner Invite</span>
               </>
             )}
           </button>

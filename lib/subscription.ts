@@ -12,6 +12,7 @@ import type { Subscription } from "@/types/database";
  * its own trial. This closes the branch-creation billing bypass.
  */
 
+/** Grace after a PAID period ends (not after the free trial). */
 export const GRACE_PERIOD_DAYS = 3;
 
 export interface SubscriptionViewData {
@@ -25,6 +26,8 @@ export interface SubscriptionViewData {
   canAccessFeatures: boolean;
   isInGracePeriod: boolean;
   graceDaysLeft: number;
+  /** When access ends (trial or paid period end), ISO string if known. */
+  accessEndsAt: string | null;
 }
 
 /**
@@ -90,14 +93,16 @@ export async function getSubscriptionViewForStore(
   let sub = await fetchSubscriptionRow(billingStoreId);
 
   if (!sub) {
+    // Anchor an auto-created trial to the store's creation date so a
+    // missing/deleted subscription row can never mint a fresh 7 days.
     const inserted = await sql`
       INSERT INTO public.subscriptions (
         store_id, plan_tier, status, interval, amount, currency, trial_ends_at, current_period_end
-      ) VALUES (
-        ${billingStoreId}::UUID, 'starter', 'trialing', 'monthly',
-        ${PLAN_PRICING.starter.monthly}, 'NGN',
-        NOW() + INTERVAL '7 days', NOW() + INTERVAL '7 days'
       )
+      SELECT id, 'starter', 'trialing', 'monthly',
+             ${PLAN_PRICING.starter.monthly}, 'NGN',
+             created_at + INTERVAL '7 days', created_at + INTERVAL '7 days'
+      FROM public.stores WHERE id = ${billingStoreId}::UUID
       ON CONFLICT (store_id) DO NOTHING
       RETURNING *
     `;
@@ -125,6 +130,7 @@ export function computeSubscriptionView(
       canAccessFeatures: false,
       isInGracePeriod: false,
       graceDaysLeft: 0,
+      accessEndsAt: null,
     };
   }
 
@@ -143,15 +149,22 @@ export function computeSubscriptionView(
   const accessEnds = Math.max(periodEnds, isTrial ? trialEnds : 0);
   const graceEnds = accessEnds + GRACE_PERIOD_DAYS * dayMs;
 
-  const cancelled = sub.status === "cancelled";
-  const withinPeriod = now <= accessEnds;
-  const isInGracePeriod = !cancelled && !withinPeriod && now <= graceEnds;
+  // Only trialing/active (and past_due inside its paid period or grace)
+  // grant access. Cancelled, suspended or unknown statuses never do,
+  // even if a future period end is still on the row.
+  const knownStatus =
+    isTrial || sub.status === "active" || sub.status === "past_due";
+  const withinPeriod = knownStatus && now <= accessEnds;
+  const isInGracePeriod =
+    (sub.status === "active" || sub.status === "past_due") &&
+    !withinPeriod &&
+    now <= graceEnds;
   const graceDaysLeft = isInGracePeriod
     ? Math.max(0, Math.ceil((graceEnds - now) / dayMs))
     : 0;
 
-  const isExpired = cancelled || (!withinPeriod && !isInGracePeriod);
-  const isActive = (sub.status === "active" || isTrial) && withinPeriod;
+  const isExpired = !withinPeriod && !isInGracePeriod;
+  const isActive = withinPeriod && !isTrial;
 
   return {
     subscription: sub,
@@ -163,6 +176,9 @@ export function computeSubscriptionView(
     canAccessFeatures: !isExpired,
     isInGracePeriod,
     graceDaysLeft,
+    accessEndsAt: Number.isFinite(accessEnds)
+      ? new Date(accessEnds).toISOString()
+      : null,
   };
 }
 
@@ -195,6 +211,7 @@ export async function requireActiveSubscription(
       canAccessFeatures: true,
       isInGracePeriod: false,
       graceDaysLeft: 0,
+      accessEndsAt: null,
     };
   }
   const view = await getSubscriptionViewForStore(session.storeId);

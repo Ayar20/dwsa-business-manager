@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     template: "%s | DWSA Business Manager",
   },
   description:
-    "All-in-one retail POS, barcode generator, inventory tracker, and financial accounting software for shops, supermarkets, and service businesses in Nigeria. Works 100% offline, prints thermal receipts & WhatsApp bills, and manages customer credit.",
+    "POS, inventory, customer credit book and bookkeeping for shops, supermarkets and service businesses in Nigeria. Starter ₦4,500/month, Growth ₦9,500/month, Enterprise ₦24,500/month, with a 7-day free trial.",
   keywords: [
     "POS software Nigeria",
     "inventory management software",
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "DWSA Business Manager | POS, Stock & Bookkeeping System",
     description:
-      "Take full control of your retail shop, supermarket, or service business. Fast checkout, thermal receipts, barcode printing, offline POS, and customer credit recovery.",
+      "POS checkout, thermal receipts, barcode printing, stock tracking and a customer credit book for retail and service businesses. 7-day free trial, no card required.",
     url: "https://www.dwsabizmanager.xyz",
     siteName: "DWSA Business Manager",
     locale: "en_NG",
@@ -67,7 +67,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "DWSA Business Manager | POS, Inventory & Bookkeeping",
     description:
-      "Fast POS counter, offline sales, thermal & WhatsApp receipts, and customer credit recovery for retail businesses.",
+      "POS counter, stock tracking, thermal & WhatsApp receipts, and a customer credit book for retail businesses.",
     images: ["/icon-512.png"],
   },
   category: "business",

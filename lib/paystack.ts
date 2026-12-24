@@ -73,49 +73,59 @@ export interface PaystackVerifyResponse {
   };
 }
 
+/**
+ * Approved DWSA Business Manager pricing (single source of truth — every
+ * public page, checkout and activation check reads from here):
+ *   Starter    ₦4,500/mo   ₦45,000/yr   onboarding ₦20,000 once
+ *   Growth     ₦9,500/mo   ₦95,000/yr   onboarding ₦30,000 once
+ *   Enterprise ₦24,500/mo  ₦245,000/yr  onboarding ₦75,000 once
+ * Annual = 10 monthly payments (2 months free). 7-day free trial on
+ * Starter for new stores, no card required. Onboarding applies to
+ * agent-sold annual plans and is added to the first annual payment.
+ * Subscription charges are always in NGN via Paystack and renew manually
+ * (no card is stored and nothing auto-charges).
+ */
+export const TRIAL_DAYS = 7;
+
 export const PLAN_PRICING = {
   starter: {
     name: "Starter Plan",
     monthly: 4500, // NGN 4,500/mo
-    annually: 45000, // NGN 45,000/yr (save ₦9,000)
+    annually: 45000, // NGN 45,000/yr (10 monthly payments)
     features: [
-      "1 Owner Station & POS Counter",
-      "Barcode & QR Code Scanner",
-      "Paystack Live POS & Direct Bank Payout",
-      "Unlimited Digital WhatsApp Receipts",
-      "Thermal ESC/POS 58mm/80mm Printing",
-      "Daily Cashier Shift Close & Z-Report",
-      "Debtors Book & Customer Credit Tracking",
+      "1 store (primary counter)",
+      "POS counter with barcode & QR scanning",
+      "Stock tracking and barcode label printing",
+      "Digital receipts (WhatsApp/web link)",
+      "Cashier shift close & Z-report",
+      "Debtors book & customer credit tracking",
+      "Paystack card/transfer checkout where configured",
     ],
   },
   growth: {
     name: "Growth Plan",
     monthly: 9500, // NGN 9,500/mo
-    annually: 95000, // NGN 95,000/yr (save ₦19,000)
+    annually: 95000, // NGN 95,000/yr (10 monthly payments)
     features: [
-      "Everything in Starter Plan, plus:",
-      "Multi-Staff & Cashier Accounts (Up to 5)",
-      "Supplier Management & Restock Invoices",
-      "Smart Reorder Engine & WhatsApp PO Sheets",
-      "Customer VIP Loyalty & Purchase History",
-      "Multi-Store / Branch Switcher (Up to 3)",
-      "Full P&L Analytics, COGS & Margin Feeds",
-      "Priority Email & WhatsApp Support",
+      "Everything in Starter, plus:",
+      "Staff & cashier accounts",
+      "Up to 3 stores/branches on one subscription",
+      "Supplier management & restock invoices",
+      "Smart reorder suggestions",
+      "Customer loyalty & purchase history",
+      "Profit, COGS & margin reports",
     ],
   },
   enterprise: {
     name: "Enterprise Plan",
     monthly: 24500, // NGN 24,500/mo
-    annually: 245000, // NGN 245,000/yr (save ₦49,000)
+    annually: 245000, // NGN 245,000/yr (10 monthly payments)
     features: [
-      "Everything in Growth Plan, plus:",
-      "Unlimited Cashier Stations & Staff Roles",
-      "Unlimited Branches & Multi-Location Sync",
-      "Multi-Terminal POS Hardware Integration",
-      "Consolidated Multi-Branch Master Reporting",
-      "Custom Subaccount Split & Payout Rules",
-      "Dedicated Account Manager & Phone Onboarding",
-      "99.9% Uptime SLA & Priority Cloud Backups",
+      "Everything in Growth, plus:",
+      "No software cap on branches",
+      "Consolidated multi-branch reporting",
+      "Staff accounts across branches",
+      "Onboarding & training available (see one-time fee)",
     ],
   },
   pro: {
@@ -123,12 +133,12 @@ export const PLAN_PRICING = {
     monthly: 9500,
     annually: 95000,
     features: [
-      "Multi-Staff & Cashier Accounts",
-      "Supplier Management & Restock Invoices",
-      "Smart Reorder Engine & WhatsApp PO Sheets",
-      "Customer VIP Loyalty & History",
-      "Multi-Store / Branch Switcher",
-      "Full P&L Analytics & Audit Feeds",
+      "Staff & cashier accounts",
+      "Supplier management & restock invoices",
+      "Smart reorder suggestions",
+      "Customer loyalty & purchase history",
+      "Up to 3 stores/branches on one subscription",
+      "Profit, COGS & margin reports",
     ],
   },
 } as const;

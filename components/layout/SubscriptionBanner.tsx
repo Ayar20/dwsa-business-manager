@@ -3,10 +3,10 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Clock, ArrowRight, X } from "lucide-react";
-import { getStoreSubscription, type SubscriptionViewData } from "@/app/actions/billing";
+import { getStoreSubscription, type StoreSubscriptionView } from "@/app/actions/billing";
 
 export function SubscriptionBanner() {
-  const [subData, setSubData] = useState<SubscriptionViewData | null>(null);
+  const [subData, setSubData] = useState<StoreSubscriptionView | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
@@ -36,16 +36,22 @@ export function SubscriptionBanner() {
               Subscription Expired:
             </span>
             <span className="text-slate-300">
-              Your store trial or billing period has ended. Activate a plan to maintain uninhibited operations.
+              Your store trial or billing period has ended. Activate a plan to continue. Your business data is kept.
             </span>
           </div>
-          <Link
-            href="/settings?tab=billing"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500 transition-all text-xs"
-          >
-            <span>Activate via Paystack</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
+          {subData.canManageBilling ? (
+            <Link
+              href="/settings?tab=billing"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white hover:bg-emerald-500 transition-all text-xs"
+            >
+              <span>Activate via Paystack</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          ) : (
+            <span className="text-xs font-semibold text-slate-300">
+              Please ask the store owner to renew in Settings → Billing.
+            </span>
+          )}
         </div>
       </div>
     );

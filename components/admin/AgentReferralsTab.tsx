@@ -36,6 +36,8 @@ export function AgentReferralsTab() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [customCode, setCustomCode] = useState("");
+  const [createReason, setCreateReason] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [formMsg, setFormMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Expanded agent stores
@@ -51,6 +53,7 @@ export function AgentReferralsTab() {
       setAgents(list);
     } catch (err) {
       console.error("[AgentReferralsTab] Load failed:", err);
+      setLoadError("Agent list could not be loaded — an empty list here may not mean there are no agents.");
     } finally {
       setLoading(false);
     }
@@ -83,6 +86,7 @@ export function AgentReferralsTab() {
         phone,
         email,
         referralCode: customCode || undefined,
+        reason: createReason,
       });
 
       if (res.success && res.data) {
@@ -95,6 +99,7 @@ export function AgentReferralsTab() {
         setPhone("");
         setEmail("");
         setCustomCode("");
+        setCreateReason("");
       } else {
         setFormMsg({ type: "error", text: res.error || "Failed to create agent." });
       }
@@ -102,12 +107,21 @@ export function AgentReferralsTab() {
   };
 
   const handleToggleStatus = (agent: ReferralAgent) => {
+    const reason = prompt(
+      `${agent.isActive ? "Pause" : "Activate"} agent ${agent.fullName}? Reason (audit-logged):`
+    );
+    if (!reason || reason.trim().length < 8) {
+      if (reason !== null) alert("A reason of at least 8 characters is required.");
+      return;
+    }
     startTransition(async () => {
-      const res = await toggleReferralAgentStatus(agent.id, !agent.isActive);
+      const res = await toggleReferralAgentStatus(agent.id, !agent.isActive, reason);
       if (res.success) {
         setAgents((prev) =>
           prev.map((a) => (a.id === agent.id ? { ...a, isActive: !a.isActive } : a))
         );
+      } else {
+        alert(res.error || "Failed to update agent status.");
       }
     });
   };
@@ -141,6 +155,11 @@ export function AgentReferralsTab() {
 
   return (
     <div className="space-y-6">
+      {loadError && (
+        <div className="rounded-xl border border-amber-700 bg-amber-950/50 p-3 text-xs font-medium text-amber-200">
+          {loadError}
+        </div>
+      )}
       {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-800 bg-slate-800/60 p-4">
@@ -224,6 +243,15 @@ export function AgentReferralsTab() {
             onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
             placeholder="Custom Code (auto if blank)"
             className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs uppercase text-white placeholder:font-sans placeholder:normal-case placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+          />
+          <input
+            type="text"
+            required
+            minLength={8}
+            value={createReason}
+            onChange={(e) => setCreateReason(e.target.value)}
+            placeholder="Reason (required, audit-logged) *"
+            className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none sm:col-span-2 lg:col-span-4"
           />
           <button
             type="submit"

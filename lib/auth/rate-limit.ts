@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { createHash } from "crypto";
 import { sql } from "@/lib/db";
 
 export interface RateLimitResult {
@@ -222,3 +223,24 @@ export async function resetRateLimit(key: string): Promise<void> {
     console.warn("[RateLimiter] Error resetting rate limit:", err);
   }
 }
+
+/**
+ * Builds a rate-limit key without storing raw emails/IPs in the database
+ * (keys are visible in the superadmin security feed). Scope stays readable
+ * so the feed still shows what kind of limit was hit.
+ */
+export function rateLimitKey(scope: string, ...parts: string[]): string {
+  const digest = createHash("sha256")
+    .update(parts.join("|").toLowerCase())
+    .digest("hex")
+    .slice(0, 32);
+  return `${scope}:${digest}`;
+}
+
+/**
+ * Records an attempt for flows where every request counts (registration,
+ * password-reset and code-resend requests), not only failures. Checking a
+ * limit without recording it — the previous behaviour on those flows —
+ * never actually limited anything.
+ */
+export const recordAttempt = recordFailedAttempt;

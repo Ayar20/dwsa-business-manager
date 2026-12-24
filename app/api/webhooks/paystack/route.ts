@@ -209,6 +209,16 @@ export async function POST(request: NextRequest) {
           console.warn(
             `[Paystack Webhook] Subscription activation rejected for ${reference}: ${result.error}`
           );
+          // A paid-but-rejected subscription needs human follow-up, not a
+          // silent 200. Record it in the platform audit log (best-effort).
+          const { writeSystemAudit } = await import("@/lib/platform-audit");
+          await writeSystemAudit({
+            action: "subscription.activation_rejected",
+            targetType: "store",
+            targetId: storeId,
+            reason: "Paystack webhook charge.success for a subscription was rejected by activation checks; customer may have paid without access being extended.",
+            metadata: { reference, error: result.error || "unknown" },
+          });
         } else {
           console.log(
             `[Paystack Webhook] Subscription ${reference} for store ${storeId} ${
@@ -228,7 +238,7 @@ export async function POST(request: NextRequest) {
         await sql`
           UPDATE public.subscriptions
           SET status = 'past_due', updated_at = NOW()
-          WHERE paystack_customer_code = ${customerCode}
+          WHERE paystack_customer_code = ${customerCode} AND status = 'active'
         `;
         console.log(`[Paystack Webhook] Flagged customer ${customerCode} as past_due.`);
       }

@@ -2,7 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { sql } from "@/lib/db";
-import { getSession } from "@/lib/auth/session";
+import { requireSuperAdminSession } from "@/lib/auth/require";
+import {
+  validateReason,
+  REASON_REQUIRED_ERROR,
+  auditUnavailableError,
+} from "@/lib/platform-audit";
 
 export interface ReferralAgent {
   id: string;
@@ -67,15 +72,9 @@ export async function validateReferralCode(
  * Enforces superadmin authentication for administrative referral management.
  */
 async function requireSuperAdmin() {
-  const session = await getSession();
-  const isSuperAdmin =
-    session?.role === "superadmin" ||
-    Boolean(process.env.SUPERADMIN_EMAIL && session?.email === process.env.SUPERADMIN_EMAIL);
-
-  if (!isSuperAdmin) {
-    throw new Error("Forbidden: Super Administrator access required.");
-  }
-  return session;
+  // Role in the signed session AND still superadmin in the database.
+  // Matching SUPERADMIN_EMAIL alone grants nothing.
+  return requireSuperAdminSession();
 }
 
 /**
@@ -170,12 +169,18 @@ export interface CreateAgentInput {
  * Creates a new marketing agent / staff referral account with unique referral link code.
  */
 export async function createReferralAgent(
-  input: CreateAgentInput
+  input: CreateAgentInput & { reason: string }
 ): Promise<ActionResult<ReferralAgent>> {
-  await requireSuperAdmin();
+  const session = await requireSuperAdmin();
+  const reason = validateReason(input.reason);
+  if (!reason) return { success: false, error: REASON_REQUIRED_ERROR };
 
-  const name = input.fullName.trim();
+  const name = input.fullName.trim().slice(0, 120);
   if (!name) return { success: false, error: "Agent full name is required." };
+  const agentEmail = input.email?.trim().toLowerCase() || null;
+  if (agentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(agentEmail)) {
+    return { success: false, error: "Enter a valid agent email address." };
+  }
 
   let code = input.referralCode ? input.referralCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "") : "";
   if (!code) {
@@ -193,9 +198,21 @@ export async function createReferralAgent(
     }
 
     const inserted = await sql`
-      INSERT INTO public.referral_agents (full_name, email, phone, referral_code, is_active)
-      VALUES (${name}, ${input.email?.trim().toLowerCase() || null}, ${input.phone?.trim() || null}, ${code}, true)
-      RETURNING *
+      WITH agent AS (
+        INSERT INTO public.referral_agents (full_name, email, phone, referral_code, is_active)
+        VALUES (${name}, ${agentEmail}, ${input.phone?.trim().slice(0, 40) || null}, ${code}, true)
+        RETURNING *
+      ), audit AS (
+        INSERT INTO public.platform_audit_log (
+          actor_user_id, actor_email, actor_role, action, target_type, target_id, reason, metadata
+        )
+        SELECT ${session.userId}, ${session.email}, ${session.role},
+               'referral_agent.create', 'referral_agent', id::TEXT, ${reason},
+               ${JSON.stringify({ referralCode: code })}::JSONB
+        FROM agent
+        RETURNING id
+      )
+      SELECT * FROM agent
     `;
 
     const r = inserted[0] as Record<string, unknown>;
@@ -217,7 +234,7 @@ export async function createReferralAgent(
     };
   } catch (err) {
     console.error("[createReferralAgent] Error:", err);
-    return { success: false, error: "Failed to create referral agent." };
+    return { success: false, error: auditUnavailableError(err) };
   }
 }
 
@@ -226,21 +243,40 @@ export async function createReferralAgent(
  */
 export async function toggleReferralAgentStatus(
   agentId: string,
-  isActive: boolean
+  isActive: boolean,
+  reasonInput: string
 ): Promise<ActionResult<boolean>> {
-  await requireSuperAdmin();
-
+  const session = await requireSuperAdmin();
+  const reason = validateReason(reasonInput);
+  if (!reason) return { success: false, error: REASON_REQUIRED_ERROR };
+  if (!/^[0-9a-f-]{36}$/i.test(agentId || "")) {
+    return { success: false, error: "Invalid agent id." };
+  }
   try {
-    await sql`
-      UPDATE public.referral_agents
-      SET is_active = ${isActive}, updated_at = NOW()
-      WHERE id = ${agentId}::UUID
+    const updated = await sql`
+      WITH agent AS (
+        UPDATE public.referral_agents
+        SET is_active = ${isActive}, updated_at = NOW()
+        WHERE id = ${agentId}::UUID
+        RETURNING id, referral_code
+      ), audit AS (
+        INSERT INTO public.platform_audit_log (
+          actor_user_id, actor_email, actor_role, action, target_type, target_id, reason, metadata
+        )
+        SELECT ${session.userId}, ${session.email}, ${session.role},
+               ${isActive ? "referral_agent.activate" : "referral_agent.deactivate"},
+               'referral_agent', id::TEXT, ${reason},
+               jsonb_build_object('referralCode', referral_code)
+        FROM agent
+        RETURNING id
+      )
+      SELECT id FROM agent
     `;
-
+    if (updated.length === 0) return { success: false, error: "Agent not found." };
     revalidatePath("/admin");
     return { success: true, data: true };
   } catch (err) {
     console.error("[toggleReferralAgentStatus] Error:", err);
-    return { success: false, error: "Failed to update agent status." };
+    return { success: false, error: auditUnavailableError(err) };
   }
 }

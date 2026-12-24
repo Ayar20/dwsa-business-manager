@@ -4,8 +4,8 @@ import React, { useState, useEffect, useTransition } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Lock, Mail, Loader2, ArrowRight, Sparkles, AlertCircle, CheckCircle2, X } from "lucide-react";
-import { loginUser, loginAsDemo } from "@/app/actions/auth";
+import { Lock, Mail, Loader2, ShieldCheck, AlertCircle, CheckCircle2, X } from "lucide-react";
+import { loginUser, verifyTwoFactorLogin } from "@/app/actions/auth";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
 
 export default function LoginPage() {
@@ -13,7 +13,9 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [signedOutToast, setSignedOutToast] = useState(false);
   const [isPending, startTransition] = useTransition();
-  const [isDemoPending, startDemoTransition] = useTransition();
+  const [needsTwoFactor, setNeedsTwoFactor] = useState(false);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -40,28 +42,31 @@ export default function LoginPage() {
     const formData = new FormData(e.currentTarget);
     startTransition(async () => {
       const res = await loginUser(formData);
-      if (res.success) {
+      if (res.success && res.requiresTwoFactor) {
+        setNeedsTwoFactor(true);
+      } else if (res.success) {
         router.push(res.redirectTo || "/");
         router.refresh();
       } else {
+        setNeedsVerification(Boolean(res.requiresVerification));
         setError(res.error || "Login failed.");
       }
     });
   };
 
-  const handleDemoLogin = () => {
-    startDemoTransition(async () => {
-      const res = await loginAsDemo();
+  const handleTwoFactor = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setError("");
+    startTransition(async () => {
+      const res = await verifyTwoFactorLogin(twoFactorCode);
       if (res.success) {
-        router.push("/");
+        router.push(res.redirectTo || "/");
         router.refresh();
       } else {
-        setError(res.error || "Demo login failed.");
+        setError(res.error || "Incorrect code.");
       }
     });
   };
-
-  const isDevelopment = process.env.NODE_ENV !== "production";
 
   return (
     <div className="relative flex min-h-[85vh] flex-col items-center justify-center px-4 py-8">
@@ -107,32 +112,6 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* 1-Click Demo Button (Development & Local Testing Only) */}
-        {isDevelopment && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-center dark:border-emerald-900/60 dark:bg-emerald-950/30">
-            <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-              <Sparkles className="h-4 w-4 text-emerald-600" />
-              <span>Fast Reviewer Preview</span>
-            </div>
-            <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-              Log in immediately with the pre-configured &ldquo;Mama Chidinma Provisions&rdquo; demo store.
-            </p>
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              disabled={isDemoPending || isPending}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow hover:bg-emerald-700 active:scale-95 disabled:opacity-60 transition-all"
-            >
-              {isDemoPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <ArrowRight className="h-4 w-4" />
-              )}
-              <span>1-Click Demo Sign-In</span>
-            </button>
-          </div>
-        )}
-
         {/* Form Container */}
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           {error && (
@@ -142,6 +121,58 @@ export default function LoginPage() {
             </div>
           )}
 
+          {needsVerification && (
+            <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              Your email is not confirmed yet.{" "}
+              <Link href="/register" className="font-bold underline">
+                Go to registration to enter or resend your 6-digit code
+              </Link>
+              .
+            </div>
+          )}
+
+          {needsTwoFactor ? (
+            <form onSubmit={handleTwoFactor} className="space-y-4">
+              <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                <span>
+                  Two-factor authentication is on for this account. Enter the
+                  6-digit code from your authenticator app, or one of your
+                  recovery codes.
+                </span>
+              </div>
+              <div>
+                <label htmlFor="login-2fa-code" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Authenticator or recovery code
+                </label>
+                <input
+                  id="login-2fa-code"
+                  value={twoFactorCode}
+                  onChange={(e) => setTwoFactorCode(e.target.value)}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                  placeholder="123456"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium tracking-widest text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isPending || !twoFactorCode.trim()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-xs font-bold text-white shadow hover:bg-slate-800 disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900 sm:text-sm"
+              >
+                {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{isPending ? "Verifying..." : "Verify and Sign In"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setNeedsTwoFactor(false); setTwoFactorCode(""); setError(""); }}
+                className="w-full text-center text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                Back to email and password
+              </button>
+            </form>
+          ) : (
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label htmlFor="login-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -155,6 +186,7 @@ export default function LoginPage() {
                   type="email"
                   required
                   placeholder="shopkeeper@store.com"
+                  autoComplete="email"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
                 />
               </div>
@@ -179,8 +211,8 @@ export default function LoginPage() {
                   name="password"
                   type="password"
                   required
-                  placeholder="••••••••"
-                  defaultValue="password123"
+                  placeholder="Your password"
+                  autoComplete="current-password"
                   className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
                 />
               </div>
@@ -188,13 +220,14 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              disabled={isPending || isDemoPending}
+              disabled={isPending}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-xs font-bold text-white shadow hover:bg-slate-800 active:scale-95 disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition-all sm:text-sm"
             >
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>{isPending ? "Authenticating..." : "Sign In to Store"}</span>
             </button>
           </form>
+          )}
 
           {/* Footer Navigation */}
           <div className="mt-5 space-y-2 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -208,11 +241,16 @@ export default function LoginPage() {
               </Link>
             </div>
             <div>
-              <Link
-                href="/welcome"
-                className="inline-block text-[11px] font-semibold text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                Explore all features &amp; pricing &rarr;
+              <Link href="/pricing" className="font-semibold text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                Pricing
+              </Link>
+              <span className="mx-2">•</span>
+              <Link href="/terms" className="font-semibold text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                Terms
+              </Link>
+              <span className="mx-2">•</span>
+              <Link href="/privacy" className="font-semibold text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
+                Privacy
               </Link>
             </div>
           </div>

@@ -3,6 +3,16 @@
  * Used for Admin Password Reset & Store Setup Confirmation Emails.
  */
 
+/** Escapes user-controlled text before interpolating into email HTML. */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 interface SendEmailOptions {
   to: string;
   subject: string;
@@ -92,7 +102,7 @@ export async function sendAdminPasswordResetEmail(
         <h1 style="margin: 6px 0 0; font-size: 20px;">Admin Password Reset</h1>
       </div>
       <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-        <p style="margin-top: 0;">Hello <strong>${fullName}</strong>,</p>
+        <p style="margin-top: 0;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
         <p>We received a request to reset the Admin/Owner password for your DWSA Business Manager account.</p>
         <p style="margin: 24px 0; text-align: center;">
           <a href="${resetUrl}" style="display: inline-block; background: #059669; color: #ffffff; text-decoration: none; font-weight: 700; padding: 12px 24px; border-radius: 10px;">
@@ -100,7 +110,7 @@ export async function sendAdminPasswordResetEmail(
           </a>
         </p>
         <p style="font-size: 12px; color: #64748b;">
-          This link expires in <strong>1 hour</strong>. If you did not request a password reset, you can safely ignore this email.
+          This link expires soon (1 hour for password resets; 7 days for a new-store invite from DWSA). It can be used once. If you did not expect this email, you can safely ignore it.
         </p>
         <p style="font-size: 11px; color: #94a3b8; word-break: break-all;">
           Or copy this link: ${resetUrl}
@@ -127,11 +137,11 @@ export async function sendStoreSetupConfirmationEmail(
     <div style="font-family: system-ui, -apple-system, sans-serif; max-width: 520px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
       <div style="background: #0f172a; color: #ffffff; padding: 24px;">
         <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #34d399; font-weight: 700;">Welcome to DWSA Business Manager</p>
-        <h1 style="margin: 6px 0 0; font-size: 20px;">${storeName} is Almost Ready!</h1>
+        <h1 style="margin: 6px 0 0; font-size: 20px;">${escapeHtml(storeName)} is Almost Ready!</h1>
       </div>
       <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-        <p style="margin-top: 0;">Hello <strong>${fullName}</strong>,</p>
-        <p>Thank you for registering <strong>${storeName}</strong> on DWSA Business Manager! Enter this 6-digit verification code to confirm your setup and activate your <strong>7-Day Free Trial</strong>:</p>
+        <p style="margin-top: 0;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
+        <p>Thank you for registering <strong>${escapeHtml(storeName)}</strong> on DWSA Business Manager! Enter this 6-digit verification code to confirm your setup and activate your <strong>7-day free trial</strong>. The code expires in 24 hours:</p>
         ${
           verificationCode
             ? `<div style="margin: 20px 0; padding: 18px; text-align: center; background: #f8fafc; border: 2px dashed #10b981; border-radius: 12px;">
@@ -158,9 +168,10 @@ export async function sendStoreSetupConfirmationEmail(
 
   return sendEmail({
     to,
+    // Never put the code itself in the subject (lock-screen previews).
     subject: verificationCode
-      ? `${verificationCode} is your DWSA verification code — ${storeName}`
-      : `Confirm Your Store Setup — ${storeName}`,
+      ? "Your DWSA Business Manager verification code"
+      : "Confirm your DWSA Business Manager store setup",
     html,
   });
 }

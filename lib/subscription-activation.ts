@@ -23,10 +23,10 @@ import { resolveBillingStoreId } from "@/lib/subscription";
  *   early renewals and trial conversions keep remaining paid/trial days.
  *
  * Agent commission (pending, reconciled/paid via SalesHub):
- * - First agent_annual purchase for a store+agent: 40% of first total
- *   payment (annual + onboarding).
- * - Later agent-attributed payments within 12 months of the first agent
- *   payment: 5% of the subscription amount (excluding onboarding).
+ * - 40% of the first total payment (annual + onboarding) only when an
+ *   agent_annual purchase is the store's first successful payment.
+ * - 5% of the plan price on later payments within 12 months of that
+ *   initial agent payment. Unrecognised agent codes earn nothing.
  */
 
 export interface PaystackTransactionData {
@@ -138,102 +138,144 @@ export async function activateSubscriptionPayment(
   const customerCode = data.customer?.customer_code || null;
   const paidAt = data.paid_at || new Date().toISOString();
 
-  // 1. Ledger insert — the idempotency gate. Conflict = already processed.
-  const ledger = await sql`
-    INSERT INTO public.subscription_payments (
-      store_id, reference, plan_tier, interval, amount_kobo, currency,
-      onboarding_fee_kobo, agent_code, sale_type, status, paid_at, metadata
-    ) VALUES (
-      ${billingStoreId}::UUID, ${reference}, ${tier}, ${interval},
-      ${paidKobo}, 'NGN', ${onboardingFeeNaira * 100}, ${agentCode},
-      ${saleType}, 'success', ${paidAt}::TIMESTAMPTZ,
-      ${JSON.stringify(metadata)}::JSONB
+  // Agent attribution must be real: an active agent code, or the code the
+  // store registered with (preserved even if the agent is later paused).
+  // An unrecognised code still activates the paid plan — the customer paid
+  // — but earns no commission and is flagged in the platform audit log.
+  let agentRecognised = false;
+  if (agentCode) {
+    const rows = await sql`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM public.referral_agents
+          WHERE UPPER(referral_code) = ${agentCode} AND is_active = true
+        ) AS active_agent,
+        EXISTS (
+          SELECT 1 FROM public.stores
+          WHERE id = ${billingStoreId}::UUID
+            AND UPPER(COALESCE(referred_by_code, '')) = ${agentCode}
+        ) AS store_attribution
+    `;
+    agentRecognised = Boolean(rows[0]?.active_agent || rows[0]?.store_attribution);
+  }
+
+  // Commission decision (recorded pending; reconciled/paid via SalesHub):
+  // - initial 40% of first total (annual + onboarding): only when this is
+  //   the store's first successful subscription payment AND an agent annual.
+  // - recurring 5% of plan price: later payments within 12 months of that
+  //   initial agent payment. Self-serve monthly with no prior agent sale
+  //   earns nothing.
+  let commissionType: "initial" | "recurring" | null = null;
+  let commissionBaseKobo = 0;
+  let commissionRate = 0;
+  if (agentCode && agentRecognised) {
+    const prior = await sql`
+      SELECT
+        COUNT(*)::int AS prior_payments,
+        MIN(paid_at) FILTER (
+          WHERE agent_code = ${agentCode} AND sale_type = 'agent_annual'
+        ) AS first_agent_paid_at
+      FROM public.subscription_payments
+      WHERE store_id = ${billingStoreId}::UUID AND status = 'success'
+    `;
+    const priorPayments = Number(prior[0]?.prior_payments || 0);
+    const firstAgentPaidAt = prior[0]?.first_agent_paid_at
+      ? new Date(String(prior[0].first_agent_paid_at)).getTime()
+      : null;
+    if (saleType === "agent_annual" && priorPayments === 0) {
+      commissionType = "initial";
+      commissionBaseKobo = paidKobo;
+      commissionRate = 0.4;
+    } else if (
+      firstAgentPaidAt !== null &&
+      Date.now() - firstAgentPaidAt <= 365 * 24 * 60 * 60 * 1000
+    ) {
+      commissionType = "recurring";
+      commissionBaseKobo = planAmountNaira * 100;
+      commissionRate = 0.05;
+    }
+  }
+
+  // One atomic statement: ledger insert is the idempotency gate; the
+  // subscription extension and commission only happen when the ledger row
+  // was actually inserted, so a crash/replay can never leave a payment
+  // recorded-but-not-activated or double-extended.
+  const result = await sql`
+    WITH ledger AS (
+      INSERT INTO public.subscription_payments (
+        store_id, reference, plan_tier, interval, amount_kobo, currency,
+        onboarding_fee_kobo, agent_code, sale_type, status, paid_at, metadata
+      ) VALUES (
+        ${billingStoreId}::UUID, ${reference}, ${tier}, ${interval},
+        ${paidKobo}, 'NGN', ${onboardingFeeNaira * 100}, ${agentCode},
+        ${saleType}, 'success', ${paidAt}::TIMESTAMPTZ,
+        ${JSON.stringify(metadata)}::JSONB
+      )
+      ON CONFLICT (reference) DO NOTHING
+      RETURNING id
+    ), extended AS (
+      INSERT INTO public.subscriptions (
+        store_id, plan_tier, status, interval, amount, currency,
+        paystack_customer_code, last_payment_reference,
+        current_period_start, current_period_end, updated_at
+      )
+      SELECT ${billingStoreId}::UUID, ${tier}, 'active', ${interval},
+             ${planAmountNaira}, 'NGN', ${customerCode}, ${reference},
+             NOW(),
+             CASE WHEN ${interval} = 'annually'
+               THEN NOW() + INTERVAL '1 year' ELSE NOW() + INTERVAL '1 month' END,
+             NOW()
+      FROM ledger
+      ON CONFLICT (store_id) DO UPDATE SET
+        plan_tier = EXCLUDED.plan_tier,
+        status = 'active',
+        interval = EXCLUDED.interval,
+        amount = EXCLUDED.amount,
+        currency = 'NGN',
+        paystack_customer_code = COALESCE(EXCLUDED.paystack_customer_code, subscriptions.paystack_customer_code),
+        last_payment_reference = EXCLUDED.last_payment_reference,
+        current_period_start = CASE
+          WHEN subscriptions.current_period_end > NOW()
+            THEN subscriptions.current_period_start
+          ELSE NOW()
+        END,
+        current_period_end =
+          GREATEST(subscriptions.current_period_end, NOW())
+          + CASE WHEN ${interval} = 'annually'
+              THEN INTERVAL '1 year' ELSE INTERVAL '1 month' END,
+        updated_at = NOW()
+      RETURNING store_id
+    ), commission AS (
+      INSERT INTO public.agent_commissions (
+        subscription_payment_id, store_id, agent_code, commission_type,
+        base_amount_kobo, rate, commission_amount_kobo, status
+      )
+      SELECT id, ${billingStoreId}::UUID, ${agentCode}, ${commissionType},
+             ${commissionBaseKobo}, ${commissionRate},
+             ${Math.round(commissionBaseKobo * commissionRate)}, 'pending'
+      FROM ledger
+      WHERE ${commissionType}::TEXT IS NOT NULL AND ${agentCode}::TEXT IS NOT NULL
+      -- Bare DO NOTHING: also absorbs the one-initial-per-store+agent
+      -- partial unique index (migration 22) under concurrent payments.
+      ON CONFLICT DO NOTHING
+      RETURNING id
     )
-    ON CONFLICT (reference) DO NOTHING
-    RETURNING id
+    SELECT (SELECT COUNT(*)::int FROM ledger) AS ledger_inserted
   `;
-  if (ledger.length === 0) {
+
+  if (Number(result[0]?.ledger_inserted || 0) === 0) {
     return { success: true, alreadyProcessed: true };
   }
-  const paymentId = String(ledger[0].id);
 
-  // 2. Extend subscription with stacking.
-  await sql`
-    INSERT INTO public.subscriptions (
-      store_id, plan_tier, status, interval, amount, currency,
-      paystack_customer_code, last_payment_reference,
-      current_period_start, current_period_end, updated_at
-    ) VALUES (
-      ${billingStoreId}::UUID, ${tier}, 'active', ${interval},
-      ${planAmountNaira}, 'NGN', ${customerCode}, ${reference},
-      NOW(),
-      CASE WHEN ${interval} = 'annually'
-        THEN NOW() + INTERVAL '1 year' ELSE NOW() + INTERVAL '1 month' END,
-      NOW()
-    )
-    ON CONFLICT (store_id) DO UPDATE SET
-      plan_tier = EXCLUDED.plan_tier,
-      status = 'active',
-      interval = EXCLUDED.interval,
-      amount = EXCLUDED.amount,
-      currency = 'NGN',
-      paystack_customer_code = COALESCE(EXCLUDED.paystack_customer_code, subscriptions.paystack_customer_code),
-      last_payment_reference = EXCLUDED.last_payment_reference,
-      current_period_start = CASE
-        WHEN subscriptions.current_period_end > NOW()
-          THEN subscriptions.current_period_start
-        ELSE NOW()
-      END,
-      current_period_end =
-        GREATEST(subscriptions.current_period_end, NOW())
-        + CASE WHEN ${interval} = 'annually'
-            THEN INTERVAL '1 year' ELSE INTERVAL '1 month' END,
-      updated_at = NOW()
-  `;
-
-  // 3. Agent commission record (pending SalesHub reconciliation).
-  if (agentCode) {
-    const prior = await sql`
-      SELECT MIN(paid_at) AS first_paid_at, COUNT(*)::int AS prior_count
-      FROM public.subscription_payments
-      WHERE store_id = ${billingStoreId}::UUID
-        AND agent_code = ${agentCode}
-        AND id != ${paymentId}::UUID
-    `;
-    const priorCount = Number(prior[0]?.prior_count || 0);
-    const firstPaidAt = prior[0]?.first_paid_at
-      ? new Date(String(prior[0].first_paid_at)).getTime()
-      : null;
-    const within12Months =
-      firstPaidAt !== null &&
-      Date.now() - firstPaidAt <= 365 * 24 * 60 * 60 * 1000;
-
-    let commissionType: "initial" | "recurring" | null = null;
-    let baseKobo = 0;
-    let rate = 0;
-    if (saleType === "agent_annual" && priorCount === 0) {
-      commissionType = "initial";
-      baseKobo = paidKobo; // annual + onboarding (first total payment)
-      rate = 0.4;
-    } else if (within12Months) {
-      commissionType = "recurring";
-      baseKobo = planAmountNaira * 100; // subscription only, no onboarding
-      rate = 0.05;
-    }
-
-    if (commissionType) {
-      await sql`
-        INSERT INTO public.agent_commissions (
-          subscription_payment_id, store_id, agent_code, commission_type,
-          base_amount_kobo, rate, commission_amount_kobo, status
-        ) VALUES (
-          ${paymentId}::UUID, ${billingStoreId}::UUID, ${agentCode},
-          ${commissionType}, ${baseKobo}, ${rate},
-          ${Math.round(baseKobo * rate)}, 'pending'
-        )
-        ON CONFLICT (subscription_payment_id) DO NOTHING
-      `;
-    }
+  if (agentCode && !agentRecognised) {
+    const { writeSystemAudit } = await import("@/lib/platform-audit");
+    await writeSystemAudit({
+      action: "subscription.agent_code_unrecognised",
+      targetType: "store",
+      targetId: billingStoreId,
+      reason: "Subscription payment carried an agent code that is not an active agent and does not match store attribution; plan activated, no commission recorded.",
+      metadata: { reference, agentCode, tier, interval, saleType },
+    });
   }
 
   return { success: true };

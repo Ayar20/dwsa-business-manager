@@ -21,7 +21,7 @@ export default function ForgotPasswordPage() {
       if (res.success) {
         setSuccessMsg(
           res.message ||
-            "If an Admin/Owner account matches that email, a password reset link has been sent."
+            "If an owner or admin account matches that email, a password reset link has been sent. Check your inbox and spam folder."
         );
       } else {
         setError(res.error || "Unable to send reset link.");
@@ -37,10 +37,10 @@ export default function ForgotPasswordPage() {
             <ShieldCheck className="h-6 w-6" />
           </div>
           <h1 className="mt-4 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Admin Password Recovery
+            Password Recovery
           </h1>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Enter your Store Owner / Admin email address to receive a secure reset link.
+            Enter the store owner or admin email address. Staff should ask their store owner to reset their password in Settings.
           </p>
         </div>
 
@@ -73,7 +73,7 @@ export default function ForgotPasswordPage() {
                   htmlFor="admin-email"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                 >
-                  Admin Email Address
+                  Email Address
                 </label>
                 <div className="relative mt-1">
                   <Mail className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />

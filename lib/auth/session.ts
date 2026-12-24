@@ -16,6 +16,10 @@ export interface SessionData {
   logoUrl?: string;
   iat?: number;
   exp?: number;
+  /** Users-table session_version at mint time; bumped on password reset. */
+  sessionVersion?: number;
+  /** Set when a superadmin is inspecting a tenant store (audited switch). */
+  impersonatedStoreId?: string;
 }
 
 const COOKIE_NAME = "dwsa_session";
@@ -28,6 +32,11 @@ const SESSION_EXPIRY_DAYS = 7;
  */
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
+  if (secret && secret.length < 32 && process.env.NODE_ENV === "production") {
+    throw new Error(
+      "CRITICAL SECURITY ALERT: SESSION_SECRET must be at least 32 characters in production. Refusing to operate."
+    );
+  }
   if (!secret) {
     if (process.env.NODE_ENV === "production") {
       throw new Error(
@@ -89,10 +98,13 @@ export function decodeSession(value: string): SessionData | null {
     const decoded = Buffer.from(payload, "base64url").toString("utf-8");
     const data = JSON.parse(decoded) as SessionData;
 
-    // Check expiration if exp claim is present
-    if (data.exp && data.exp < Math.floor(Date.now() / 1000)) {
+    // Expiry is mandatory: a signed payload without exp/iat is not a
+    // session this server minted, so reject it rather than never expiring.
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!data.exp || !data.iat || data.exp < nowSec || data.iat > nowSec + 300) {
       return null;
     }
+    if (!data.userId || !data.email || !data.role) return null;
 
     return data;
   } catch {
@@ -171,3 +183,73 @@ export const DEFAULT_DEMO_SESSION: SessionData = {
   phone: "+234 802 345 6789",
   logoUrl: "/icon-192.png",
 };
+
+/**
+ * Short-lived signed challenge cookie for the 2FA login step. It carries
+ * only the pending user id — never a usable session — and expires in
+ * 5 minutes. Purpose-tagged so it cannot be replayed as a session cookie.
+ */
+const CHALLENGE_COOKIE_NAME = "dwsa_2fa_challenge";
+export const TWO_FACTOR_CHALLENGE_SECONDS = 5 * 60;
+
+export interface TwoFactorChallenge {
+  purpose: "2fa-login";
+  userId: string; // DB uuid, or "superadmin-env"
+  email: string;
+  iat: number;
+  exp: number;
+}
+
+export async function setTwoFactorChallenge(userId: string, email: string) {
+  const now = Math.floor(Date.now() / 1000);
+  const challenge: TwoFactorChallenge = {
+    purpose: "2fa-login",
+    userId,
+    email,
+    iat: now,
+    exp: now + TWO_FACTOR_CHALLENGE_SECONDS,
+  };
+  const payload = Buffer.from(JSON.stringify(challenge)).toString("base64url");
+  const cookieStore = await cookies();
+  cookieStore.set(CHALLENGE_COOKIE_NAME, `${payload}.${signPayload(payload)}`, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: TWO_FACTOR_CHALLENGE_SECONDS,
+  });
+}
+
+export async function getTwoFactorChallenge(): Promise<TwoFactorChallenge | null> {
+  try {
+    const cookieStore = await cookies();
+    const value = cookieStore.get(CHALLENGE_COOKIE_NAME)?.value;
+    if (!value) return null;
+    const dotIdx = value.lastIndexOf(".");
+    if (dotIdx === -1) return null;
+    const payload = value.slice(0, dotIdx);
+    const sig = Buffer.from(value.slice(dotIdx + 1), "hex");
+    const expected = Buffer.from(signPayload(payload), "hex");
+    if (sig.length !== expected.length || !timingSafeEqual(sig, expected)) return null;
+    const data = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf-8")
+    ) as TwoFactorChallenge;
+    if (data.purpose !== "2fa-login" || !data.userId || !data.exp) return null;
+    if (data.exp < Math.floor(Date.now() / 1000)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearTwoFactorChallenge() {
+  const cookieStore = await cookies();
+  cookieStore.set(CHALLENGE_COOKIE_NAME, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  });
+  cookieStore.delete(CHALLENGE_COOKIE_NAME);
+}

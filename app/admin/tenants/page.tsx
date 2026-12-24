@@ -36,6 +36,8 @@ export default function AdminTenantsPage() {
   const [overridePlan, setOverridePlan] = useState<"starter" | "growth" | "enterprise">("growth");
   const [overrideMode, setOverrideMode] = useState<SubscriptionOverrideMode>("waive_30d");
   const [overrideSaving, setOverrideSaving] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [loadError, setLoadError] = useState("");
 
   const [, startTransition] = useTransition();
 
@@ -46,6 +48,7 @@ export default function AdminTenantsPage() {
       setTenants(directoryData);
     } catch (err) {
       console.error("[AdminTenants] Failed to load tenants:", err);
+      setLoadError("Tenant directory could not be loaded. The list below may be empty or out of date — refresh to try again.");
     } finally {
       if (showSpinner) setLoading(false);
       setRefreshing(false);
@@ -62,11 +65,15 @@ export default function AdminTenantsPage() {
   };
 
   const handleSwitchStore = (storeId: string, storeName: string) => {
-    if (!confirm(`Switch your active session to inspect "${storeName}"?`)) {
+    const reason = prompt(
+      `Inspect "${storeName}" as superadmin? Enter a reason (recorded in the platform audit log):`
+    );
+    if (!reason || reason.trim().length < 8) {
+      if (reason !== null) alert("A reason of at least 8 characters is required.");
       return;
     }
     startTransition(async () => {
-      const res = await switchStoreContext(storeId);
+      const res = await switchStoreContext(storeId, reason);
       if (res.success) {
         router.push("/");
         router.refresh();
@@ -91,6 +98,11 @@ export default function AdminTenantsPage() {
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 p-4 sm:p-6 lg:p-8 space-y-6">
+      {loadError && (
+        <div className="rounded-xl border border-amber-700 bg-amber-950/50 p-3 text-xs font-medium text-amber-200">
+          {loadError}
+        </div>
+      )}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-800 pb-5">
         <div>
           <Link
@@ -105,7 +117,7 @@ export default function AdminTenantsPage() {
             <span>Tenant Directory &amp; Billing ({tenants.length})</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Inspect tenant stores, monitor recorded GMV, and waive or override subscription plans.
+            Inspect tenant stores and override subscriptions. Every inspection and override needs a reason and is audit-logged.
           </p>
         </div>
 
@@ -419,9 +431,9 @@ export default function AdminTenantsPage() {
                   onChange={(e) => setOverridePlan(e.target.value as "starter" | "growth" | "enterprise")}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-white focus:border-purple-500 focus:outline-none"
                 >
-                  <option value="starter">Starter Plan</option>
-                  <option value="growth">Growth Plan (Multi-Staff &amp; AI)</option>
-                  <option value="enterprise">Enterprise Plan (Unlimited)</option>
+                  <option value="starter">Starter Plan (₦4,500/mo)</option>
+                  <option value="growth">Growth Plan (₦9,500/mo)</option>
+                  <option value="enterprise">Enterprise Plan (₦24,500/mo)</option>
                 </select>
               </div>
 
@@ -437,10 +449,23 @@ export default function AdminTenantsPage() {
                   <option value="waive_30d">Waive 1 Month (30 Days Free Access)</option>
                   <option value="waive_1y">Waive 1 Year (365 Days Free Access)</option>
                   <option value="waive_lifetime">Lifetime Comp Account (Waive Forever)</option>
-                  <option value="extend_trial_7d">Extend / Reset 7-Day Free Trial</option>
+                  <option value="extend_trial_7d">Extend Trial by 7 Days (never shortens)</option>
                   <option value="revoke">Revoke / Lock Tenant Immediately</option>
                 </select>
               </div>
+            </div>
+
+            <div className="text-xs">
+              <label className="block font-semibold text-slate-300 mb-1">
+                Reason (required, audit-logged)
+              </label>
+              <textarea
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                rows={2}
+                placeholder="e.g. Paid by bank transfer, Paystack confirmation delayed — ticket 123"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-white placeholder:text-slate-500 focus:border-purple-500 focus:outline-none"
+              />
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
@@ -453,17 +478,19 @@ export default function AdminTenantsPage() {
               </button>
               <button
                 type="button"
-                disabled={overrideSaving}
+                disabled={overrideSaving || overrideReason.trim().length < 8}
                 onClick={async () => {
                   setOverrideSaving(true);
                   const res = await overrideTenantSubscription({
                     storeId: overrideTarget.id,
                     mode: overrideMode,
                     planTier: overridePlan,
+                    reason: overrideReason,
                   });
                   setOverrideSaving(false);
                   if (res.success) {
                     setOverrideTarget(null);
+                    setOverrideReason("");
                     loadTenants(false);
                   } else {
                     alert(res.error || "Failed to override subscription.");

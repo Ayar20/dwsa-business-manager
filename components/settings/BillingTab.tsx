@@ -18,13 +18,13 @@ import {
   getStoreSubscription, 
   initializeSubscriptionCheckout, 
   verifyAndActivateSubscription,
-  type SubscriptionViewData 
+  type StoreSubscriptionView 
 } from "@/app/actions/billing";
 import { PLAN_PRICING, ONBOARDING_FEES } from "@/lib/paystack";
 import type { PlanTier, SubscriptionInterval } from "@/types/database";
 
 export function BillingTab() {
-  const [subData, setSubData] = useState<SubscriptionViewData | null>(null);
+  const [subData, setSubData] = useState<StoreSubscriptionView | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedInterval, setSelectedInterval] = useState<SubscriptionInterval>("monthly");
   const [checkoutPending, setCheckoutPending] = useState<string | null>(null);
@@ -56,13 +56,21 @@ export function BillingTab() {
       const isVerify = params.get("verify") === "true";
       const reference = params.get("reference");
 
-      if (isVerify && reference) {
+      if (isVerify && !reference) {
+        setVerifyStatus({
+          type: "error",
+          message:
+            "You returned from checkout without a payment reference, so nothing was changed. If you paid, check your Paystack receipt for the reference and contact DWSA support — do not pay again.",
+        });
+      } else if (isVerify && reference) {
         startVerifyTransition(async () => {
           const res = await verifyAndActivateSubscription(reference);
           if (res.success) {
             setVerifyStatus({
               type: "success",
-              message: "Payment successfully verified! Your subscription is now active.",
+              message: res.alreadyProcessed
+                ? "This payment was already confirmed earlier — your subscription is active and this check did not charge you again."
+                : "Payment confirmed with Paystack. Your subscription is now active.",
             });
             // Clean up query params from URL without reload
             const newUrl = window.location.pathname + "?tab=billing";
@@ -79,6 +87,10 @@ export function BillingTab() {
     }
   }, []);
 
+  const agentCodeEntered = agentCode.trim().length > 0;
+  const effectiveOnboarding =
+    selectedInterval === "annually" && (includeOnboarding || agentCodeEntered);
+
   const handleSubscribe = async (tier: PlanTier) => {
     setCheckoutPending(tier);
     setVerifyStatus(null);
@@ -86,7 +98,7 @@ export function BillingTab() {
     try {
       const res = await initializeSubscriptionCheckout(tier, selectedInterval, {
         agentCode: agentCode.trim() || undefined,
-        includeOnboarding: selectedInterval === "annually" && includeOnboarding,
+        includeOnboarding: effectiveOnboarding,
       });
       if (res.success && res.authorizationUrl) {
         window.location.href = res.authorizationUrl;
@@ -119,6 +131,25 @@ export function BillingTab() {
   const isStarter = sub?.plan_tier === "starter";
   const isGrowth = sub?.plan_tier === "growth" || sub?.plan_tier === "pro";
   const isEnterprise = sub?.plan_tier === "enterprise";
+
+  if (subData && !subData.canManageBilling) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+        <h2 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
+          <CreditCard className="h-5 w-5 text-emerald-600" /> Subscription
+        </h2>
+        <p className="mt-2">
+          This store is on the{" "}
+          <strong className="capitalize">{sub?.plan_tier || "Starter"}</strong> plan
+          {subData.accessEndsAt
+            ? ` until ${new Date(subData.accessEndsAt).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" })}`
+            : ""}
+          . Only the store owner can view pricing, agent details or pay for
+          the subscription.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -160,7 +191,7 @@ export function BillingTab() {
               </h2>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Manage your business plan, automated billing, and Paystack receipts.
+              Manage your plan and pay manually via Paystack. Nothing auto-charges — DWSA does not store your card.
             </p>
           </div>
 
@@ -203,7 +234,7 @@ export function BillingTab() {
 
           <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              {subData?.isTrial ? "Trial Ends On" : "Next Renewal Date"}
+              {subData?.isTrial ? "Trial Ends On" : "Access Paid Until"}
             </span>
             <div className="mt-1 flex items-center gap-1 text-sm font-bold text-slate-900 dark:text-slate-100">
               <Calendar className="h-3.5 w-3.5 text-emerald-600" />
@@ -250,7 +281,7 @@ export function BillingTab() {
               Upgrade or Renew Plan
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Instant activation via Card, Bank Transfer, USSD, or OPay.
+              Pay via Paystack (card, transfer, USSD and other channels Paystack offers). Access updates after Paystack confirms payment.
             </p>
           </div>
 
@@ -301,19 +332,20 @@ export function BillingTab() {
               <label className="flex items-start gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 sm:max-w-xs">
                 <input
                   type="checkbox"
-                  checked={includeOnboarding}
+                  checked={effectiveOnboarding}
+                  disabled={agentCodeEntered}
                   onChange={(e) => setIncludeOnboarding(e.target.checked)}
                   className="mt-0.5 h-4 w-4 accent-emerald-600"
                 />
                 <span>
                   Add onboarding &amp; training (one-time)
                   <span className="block font-normal text-slate-500 dark:text-slate-400">
-                    Starter ₦{ONBOARDING_FEES.starter.toLocaleString()} · Growth ₦{ONBOARDING_FEES.growth.toLocaleString()} · Enterprise ₦{ONBOARDING_FEES.enterprise.toLocaleString()}, added to the annual price at checkout.
+                    Starter ₦{ONBOARDING_FEES.starter.toLocaleString()} · Growth ₦{ONBOARDING_FEES.growth.toLocaleString()} · Enterprise ₦{ONBOARDING_FEES.enterprise.toLocaleString()}, Required once on the first agent-sold annual payment; never charged twice. If your store registered with an agent, that attribution is kept even if you leave the code blank.
                   </span>
                 </span>
               </label>
             </div>
-            {includeOnboarding && (
+            {effectiveOnboarding && (
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 Totals due today: Starter ₦{(PLAN_PRICING.starter.annually + ONBOARDING_FEES.starter).toLocaleString()} · Growth ₦{(PLAN_PRICING.growth.annually + ONBOARDING_FEES.growth).toLocaleString()} · Enterprise ₦{(PLAN_PRICING.enterprise.annually + ONBOARDING_FEES.enterprise).toLocaleString()} (annual plan + onboarding).
               </p>
@@ -394,7 +426,7 @@ export function BillingTab() {
               : "border-emerald-600 dark:border-emerald-500"
           }`}>
             <div className="absolute -top-3 right-5 rounded-full bg-emerald-600 px-3 py-0.5 text-[10px] font-extrabold text-white shadow-xs">
-              MOST POPULAR FOR RETAIL
+              MULTI-STAFF & BRANCHES
             </div>
 
             <div>
@@ -473,7 +505,7 @@ export function BillingTab() {
                     Enterprise Plan
                   </h4>
                   <p className="mt-0.5 text-xs text-slate-300">
-                    Chains, unlimited branches, POS hardware &amp; master analytics.
+                    Chains, no software branch cap &amp; consolidated reporting.
                   </p>
                 </div>
                 {isEnterprise && subData?.isActive && (
@@ -534,10 +566,10 @@ export function BillingTab() {
             <ShieldCheck className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
             <div>
               <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                Bank-Grade 256-Bit SSL Encrypted Checkout
+                Checkout hosted by Paystack
               </p>
               <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Payments are securely processed by Paystack. Card details and banking credentials are never stored on DWSA servers.
+                You enter payment details on Paystack, not on DWSA. If a payment succeeds but your plan does not update, do not pay again — contact DWSA support with the payment reference.
               </p>
             </div>
           </div>

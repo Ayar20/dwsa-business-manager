@@ -63,8 +63,9 @@ async function verifySessionCookie(
 
     // Decode payload and check expiry claim
     const decoded = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-    const session = JSON.parse(decoded) as { exp?: number; role?: string; storeId?: string };
-    if (session.exp && session.exp < Math.floor(Date.now() / 1000)) {
+    const session = JSON.parse(decoded) as { exp?: number; iat?: number; role?: string; storeId?: string };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!session.exp || !session.iat || session.exp < nowSec || session.iat > nowSec + 300) {
       return { valid: false };
     }
 
@@ -120,6 +121,9 @@ export async function middleware(request: NextRequest) {
 
   const isPublicRoute =
     pathname.startsWith("/welcome") ||
+    pathname === "/pricing" ||
+    pathname === "/terms" ||
+    pathname === "/privacy" ||
     pathname.startsWith("/manifest") ||
     pathname.startsWith("/icon") ||
     pathname.startsWith("/favicon") ||
@@ -147,8 +151,11 @@ export async function middleware(request: NextRequest) {
     return redirectWithCsp(new URL(target, request.url));
   }
 
-  // Redirect authenticated users from /login or /register to their home (/admin for superadmin, / for stores)
-  if (isAuthenticated && isAuthPage) {
+  // Redirect authenticated users from /login or /register to their home.
+  // Forgot/reset/verify stay reachable while signed in (e.g. invite links).
+  const isLoginOrRegister =
+    pathname.startsWith("/login") || pathname.startsWith("/register");
+  if (isAuthenticated && isLoginOrRegister) {
     const targetUrl = new URL(isUnboundSuperadmin ? "/admin" : "/", request.url);
     return redirectWithCsp(targetUrl);
   }

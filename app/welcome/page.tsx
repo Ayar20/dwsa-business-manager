@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
+import { PricingPlans } from "@/components/public/PricingPlans";
 import {
   WifiOff,
   Printer,
@@ -13,121 +14,79 @@ import {
   Barcode,
   CalendarClock,
   ArrowRight,
-  CheckCircle2,
   Store,
 } from "lucide-react";
 
 export const metadata: Metadata = {
-  title: "DWSA Business Manager — Offline POS, Inventory & Debt Recovery Software",
+  title: "DWSA Business Manager — POS, Inventory & Debt Book Software",
   description:
-    "Run your supermarket, pharmacy, boutique, or service business like a pro. 100% offline POS, instant bank transfer verification, WhatsApp debt recovery links, blind shift close, and AI invoice scanning.",
+    "POS, stock tracking, customer credit book and bookkeeping for Nigerian retail and service businesses. Starter ₦4,500/month, Growth ₦9,500/month, Enterprise ₦24,500/month, with a 7-day free trial.",
 };
 
 const FEATURES = [
   {
     icon: WifiOff,
-    title: "100% Offline-First POS Counter",
+    title: "Offline-Capable POS Counter",
     description:
-      "Never lose a sale when mobile data drops. Ring up items, scan barcodes, and queue receipts locally — everything syncs automatically when connection returns.",
+      "Keep selling when mobile data drops: ring up items and queue sales on the device, then sync when connection returns. Some features, like card payment confirmation, still need a connection.",
   },
   {
     icon: Building2,
     title: "Dynamic Bank Transfer on POS",
     description:
-      "Stop waiting 10 minutes for bank alerts or falling for fake transfer screenshots. Display a one-time virtual account on screen that auto-confirms in seconds.",
+      "Where Paystack is configured, display a transfer account on screen and get payment confirmation in the app instead of relying on screenshots alone.",
   },
   {
     icon: ShieldCheck,
-    title: "Blind Shift Close & Anti-Theft Audit",
+    title: "Blind Shift Close & Variance Report",
     description:
-      "Cashiers count physical cash with a built-in Naira denomination counter without seeing expected drawer totals. Over/Short variances are flagged in the Z-Report.",
+      "Cashiers count physical cash with a Naira denomination counter without seeing expected drawer totals. Over/short variances are shown in the Z-report for the owner to review.",
   },
   {
     icon: MessageCircle,
-    title: "WhatsApp 1-Click Debt Pay Links",
+    title: "WhatsApp Debt Reminders & Pay Links",
     description:
-      "Replace paper credit books (Owo Onigbese). Send polite WhatsApp reminders with embedded Paystack payment links that auto-settle balances when paid.",
+      "Keep your credit book (Owo Onigbese) in the app and send WhatsApp reminders with a Paystack payment link where configured; confirmed payments update the balance.",
   },
   {
     icon: Sparkles,
-    title: "AI Invoice OCR & Smart Restocking",
+    title: "Invoice Scanning & Restock Suggestions",
     description:
-      "Snap a photo of any supplier invoice to auto-populate stock and cost prices. Get 30-day predictive runout warnings and 1-click WhatsApp purchase orders.",
+      "Photograph a supplier invoice to help populate stock and cost prices, and see low-stock and reorder suggestions based on your recorded sales.",
   },
   {
     icon: CalendarClock,
     title: "Expiry Date Radar",
     description:
-      "Track product expiration dates for pharmacies, food stores, and provisions. Spot items expiring within 30 days early to discount and prevent write-offs.",
+      "Record product expiry dates for pharmacies, food stores and provisions, and see items approaching expiry so you can act before they become write-offs.",
   },
   {
     icon: BellRing,
-    title: '"Boss Mode" Nightly Briefing',
+    title: "Daily Business Summary",
     description:
-      "Receive an automated 9:00 PM daily summary via Email or WhatsApp covering gross revenue, net cashflow, payment splits, shift variances, and low-stock alerts.",
+      "See a daily summary of recorded revenue, expenses, payment splits, shift variances and low-stock items in the app.",
   },
   {
     icon: Printer,
-    title: "Thermal, WhatsApp, SMS & Web Receipts",
+    title: "Thermal, WhatsApp & Web Receipts",
     description:
-      "Print 58mm/80mm receipts via Web Bluetooth or Android RawBT, or send paperless verified digital receipts (/r/...) via WhatsApp and SMS.",
+      "Print 58mm/80mm receipts with a compatible Bluetooth printer, or share a digital receipt link by WhatsApp.",
   },
   {
     icon: Award,
     title: "VIP Customer Loyalty & Multi-Branch",
     description:
-      "Reward repeat buyers with automatic loyalty points and instant checkout redemption, while managing multiple store branches and staff roles from one dashboard.",
+      "Track repeat buyers and loyalty points, and manage staff roles and branches (branch limits depend on your plan) from one dashboard.",
   },
   {
     icon: Barcode,
     title: "Barcode & QR Label Generator",
     description:
-      "Scan packaging with your phone camera or USB scanner, and print custom price tags and sticky barcode labels directly from your inventory catalog.",
+      "Scan packaging with your phone camera or a USB scanner, and print price tags and barcode labels from your inventory catalog.",
   },
 ];
 
-const PLANS = [
-  {
-    name: "Starter",
-    price: "₦4,500",
-    period: "/month",
-    description: "Perfect for single-counter shops, boutiques & service studios.",
-    highlights: [
-      "1 Owner Station & Offline POS",
-      "Barcode & QR Scanner + Label Printer",
-      "Dynamic Transfer & Paystack POS",
-      "Thermal Bluetooth + WhatsApp/SMS Receipts",
-      "Blind Shift Close & Debtors Book",
-    ],
-  },
-  {
-    name: "Growth",
-    price: "₦9,500",
-    period: "/month",
-    featured: true,
-    description: "Built for growing supermarkets, pharmacies & multi-staff stores.",
-    highlights: [
-      "Everything in Starter, plus:",
-      "Up to 5 Staff & Cashier Accounts",
-      "Up to 3 Store Branches",
-      "AI Invoice OCR & Smart Reorder Engine",
-      "VIP Loyalty & Full P&L Margin Analytics",
-    ],
-  },
-  {
-    name: "Enterprise",
-    price: "₦24,500",
-    period: "/month",
-    description: "For high-volume retail chains and wholesale distributors.",
-    highlights: [
-      "Everything in Growth, plus:",
-      "Unlimited Cashiers & Unlimited Branches",
-      "Consolidated Multi-Branch Reporting",
-      "Custom Subaccount Payout Splits",
-      "Priority Onboarding & Dedicated Support",
-    ],
-  },
-];
+
 
 export default function WelcomeLandingPage() {
   return (
@@ -157,6 +116,12 @@ export default function WelcomeLandingPage() {
 
           <div className="flex items-center gap-2.5">
             <Link
+              href="/pricing"
+              className="rounded-xl px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 sm:text-sm"
+            >
+              Pricing
+            </Link>
+            <Link
               href="/login"
               className="rounded-xl px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 sm:text-sm"
             >
@@ -182,16 +147,16 @@ export default function WelcomeLandingPage() {
           </div>
 
           <h1 className="text-3xl font-black tracking-tight text-slate-900 dark:text-white sm:text-5xl leading-tight">
-            Sell Offline. Verify Transfers Instantly.{" "}
+            Sell, track stock and{" "}
             <span className="text-emerald-600 dark:text-emerald-400">
-              Stop Staff Theft &amp; Unpaid Debts.
+              keep your debt book in order.
             </span>
           </h1>
 
           <p className="mx-auto max-w-2xl text-sm text-slate-600 dark:text-slate-300 sm:text-base leading-relaxed">
-            DWSA Business Manager combines an ultra-fast offline POS counter, Bluetooth thermal
-            printing, dynamic bank transfer accounts, AI invoice scanning, blind cash reconciliation,
-            and 1-click WhatsApp debt recovery in one lightweight app.
+            DWSA Business Manager combines a POS counter that can queue sales
+            offline, thermal receipt printing, stock tracking, blind cash
+            reconciliation and a customer credit book in one web app.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
@@ -211,7 +176,7 @@ export default function WelcomeLandingPage() {
           </div>
 
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            No credit card required &bull; 60-second setup &bull; Works on Android, iPhone, Tablet &amp; PC
+            7-day free trial &bull; No card required &bull; Runs in a web browser on phone, tablet or PC
           </p>
         </div>
       </section>
@@ -226,7 +191,7 @@ export default function WelcomeLandingPage() {
             Powerful Features Built for Real-World Retail
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Every tool is engineered to eliminate checkout delays, inventory shrinkage, and manual paperwork.
+            Tools for the daily work of a shop: selling, stock, staff shifts, debts and records.
           </p>
         </div>
 
@@ -261,77 +226,31 @@ export default function WelcomeLandingPage() {
               Simple, Transparent Pricing
             </p>
             <h2 className="text-2xl font-black text-slate-900 dark:text-white sm:text-3xl">
-              Start Free for 7 Days, Upgrade as You Grow
+              Start Free for 7 Days — Monthly or Annual
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-            {PLANS.map((plan) => (
-              <div
-                key={plan.name}
-                className={`rounded-3xl p-6 flex flex-col justify-between border ${
-                  plan.featured
-                    ? "border-emerald-500 bg-slate-900 text-white shadow-xl dark:bg-slate-900"
-                    : "border-slate-200 bg-slate-50 text-slate-900 dark:border-slate-800 dark:bg-slate-950 dark:text-white"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-lg font-bold">{plan.name}</h3>
-                    {plan.featured && (
-                      <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/40">
-                        Most Popular
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-3 flex items-baseline gap-1">
-                    <span className="text-3xl font-black">{plan.price}</span>
-                    <span className={`text-xs ${plan.featured ? "text-slate-400" : "text-slate-500"}`}>
-                      {plan.period}
-                    </span>
-                  </div>
-                  <p className={`mt-2 text-xs ${plan.featured ? "text-slate-300" : "text-slate-500 dark:text-slate-400"}`}>
-                    {plan.description}
-                  </p>
-
-                  <ul className="mt-6 space-y-2.5 text-xs">
-                    {plan.highlights.map((h) => (
-                      <li key={h} className="flex items-start gap-2">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <Link
-                  href="/register"
-                  className={`mt-8 inline-flex w-full items-center justify-center gap-1.5 rounded-xl py-3 text-xs font-bold transition-all ${
-                    plan.featured
-                      ? "bg-emerald-600 text-white hover:bg-emerald-500"
-                      : "bg-slate-900 text-white hover:bg-black dark:bg-white dark:text-slate-900"
-                  }`}
-                >
-                  <span>Start 7-Day Free Trial</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            ))}
-          </div>
+          <PricingPlans />
         </div>
       </section>
 
       {/* Footer */}
       <footer className="border-t border-slate-200 px-4 py-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
         <p className="font-semibold text-slate-700 dark:text-slate-300">
-          DWSA Business Manager &mdash; Built for High-Performance Retail &amp; Service Operations
+          DWSA Business Manager &mdash; Digital World Systems Africa Ltd
         </p>
         <div className="mt-2 flex items-center justify-center gap-4">
           <Link href="/login" className="hover:text-emerald-600">Sign In</Link>
           <span>&bull;</span>
           <Link href="/register" className="hover:text-emerald-600">Register Store</Link>
           <span>&bull;</span>
-          <Link href="/forgot-password" className="hover:text-emerald-600">Admin Password Reset</Link>
+          <Link href="/pricing" className="hover:text-emerald-600">Pricing</Link>
+          <span>&bull;</span>
+          <Link href="/terms" className="hover:text-emerald-600">Terms</Link>
+          <span>&bull;</span>
+          <Link href="/privacy" className="hover:text-emerald-600">Privacy</Link>
+          <span>&bull;</span>
+          <Link href="/forgot-password" className="hover:text-emerald-600">Password Reset</Link>
         </div>
       </footer>
     </div>

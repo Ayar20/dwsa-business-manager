@@ -13,14 +13,19 @@ import {
 } from "lucide-react";
 import {
   getSecurityAuditFeed,
+  getPlatformAuditFeed,
   unblockRateLimitKey,
   type SecurityRateLimitRecord,
+  type PlatformAuditRecord,
 } from "@/app/actions/admin";
 
 export default function AdminSecurityPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [rateLimits, setRateLimits] = useState<SecurityRateLimitRecord[]>([]);
+  const [auditFeed, setAuditFeed] = useState<PlatformAuditRecord[]>([]);
+  const [auditError, setAuditError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [, startTransition] = useTransition();
 
   const loadSecurityFeed = async (showSpinner = true) => {
@@ -28,8 +33,17 @@ export default function AdminSecurityPage() {
     try {
       const securityData = await getSecurityAuditFeed();
       setRateLimits(securityData);
+      setLoadError("");
     } catch (err) {
       console.error("[AdminSecurity] Failed to load security feed:", err);
+      setLoadError("Rate-limit feed could not be loaded — an empty list here does not mean there were no attempts.");
+    }
+    try {
+      setAuditFeed(await getPlatformAuditFeed());
+      setAuditError("");
+    } catch (err) {
+      console.error("[AdminSecurity] Failed to load platform audit feed:", err);
+      setAuditError("Platform audit log unavailable. If migration 22 has not been applied in Neon, superadmin mutations are blocked until it is.");
     } finally {
       if (showSpinner) setLoading(false);
       setRefreshing(false);
@@ -46,8 +60,13 @@ export default function AdminSecurityPage() {
   };
 
   const handleUnblock = (key: string) => {
+    const reason = prompt("Reason for unblocking (recorded in the platform audit log):");
+    if (!reason || reason.trim().length < 8) {
+      if (reason !== null) alert("A reason of at least 8 characters is required.");
+      return;
+    }
     startTransition(async () => {
-      const res = await unblockRateLimitKey(key);
+      const res = await unblockRateLimitKey(key, reason);
       if (res.success) {
         setRateLimits((prev) => prev.filter((r) => r.key !== key));
       } else {
@@ -72,7 +91,7 @@ export default function AdminSecurityPage() {
             <span>Security &amp; Rate Limits ({rateLimits.length})</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Live brute-force mitigation ledger. Accounts or IPs exceeding 5 failed attempts are automatically blocked.
+            Rate-limit records for sign-in, registration and reset flows. Keys are hashed — no raw emails or IPs are stored. Unblocking needs a reason and is audit-logged.
           </p>
         </div>
 
@@ -87,6 +106,11 @@ export default function AdminSecurityPage() {
         </button>
       </div>
 
+      {loadError && (
+        <div className="rounded-xl border border-amber-700 bg-amber-950/50 p-3 text-xs font-medium text-amber-200">
+          {loadError}
+        </div>
+      )}
       {loading ? (
         <div className="flex h-64 items-center justify-center gap-2 text-xs text-slate-400">
           <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
@@ -97,9 +121,9 @@ export default function AdminSecurityPage() {
           {rateLimits.length === 0 ? (
             <div className="p-12 text-center text-slate-400">
               <ShieldCheck className="mx-auto h-10 w-10 text-emerald-400 mb-2" />
-              <h3 className="text-sm font-bold text-slate-200">Zero Active Threats or Locked Keys</h3>
+              <h3 className="text-sm font-bold text-slate-200">No Rate-Limit Records</h3>
               <p className="text-xs text-slate-500 mt-1">
-                No failed login attempts recorded in the last 24 hours.
+                No attempts are currently recorded in the rate-limit table.
               </p>
             </div>
           ) : (
@@ -208,6 +232,40 @@ export default function AdminSecurityPage() {
           )}
         </div>
       )}
+
+      {/* Platform audit log */}
+      <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-800/40 shadow-sm">
+        <div className="border-b border-slate-800 px-4 py-3">
+          <h2 className="text-sm font-bold text-white">Superadmin Platform Audit Log</h2>
+          <p className="text-[11px] text-slate-400">
+            Every superadmin mutation (overrides, provisioning, inspection,
+            unblocks, agent changes) with its recorded reason.
+          </p>
+        </div>
+        {auditError ? (
+          <p className="p-4 text-xs font-medium text-amber-200">{auditError}</p>
+        ) : auditFeed.length === 0 ? (
+          <p className="p-4 text-xs text-slate-400">No superadmin actions recorded yet.</p>
+        ) : (
+          <ul className="divide-y divide-slate-800/70">
+            {auditFeed.map((entry) => (
+              <li key={entry.id} className="px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-mono font-semibold text-emerald-300">{entry.action}</span>
+                  <span className="text-slate-400">{entry.actorEmail}</span>
+                  <span className="text-slate-500">
+                    {entry.createdAt ? new Date(entry.createdAt).toLocaleString("en-GB") : ""}
+                  </span>
+                </div>
+                <p className="mt-1 text-slate-300">{entry.reason}</p>
+                <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                  {entry.targetType}{entry.targetId ? ` · ${entry.targetId}` : ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

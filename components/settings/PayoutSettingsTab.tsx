@@ -9,11 +9,10 @@ import {
   Loader2,
   Copy,
   Check,
-  ArrowRight,
-  ExternalLink,
   Wallet,
   Sparkles,
 } from "lucide-react";
+import { maskAccountNumber } from "@/lib/finance/csv";
 import {
   getNigerianBanks,
   resolveBankAccount,
@@ -60,6 +59,8 @@ export function PayoutSettingsTab() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [showAccount, setShowAccount] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const [isPending, startTransition] = useTransition();
 
@@ -67,7 +68,10 @@ export function PayoutSettingsTab() {
     let mounted = true;
     Promise.all([
       getNigerianBanks().catch(() => FALLBACK_BANKS),
-      getStorePayoutSettings().catch(() => null),
+      getStorePayoutSettings().catch(() => {
+        if (mounted) setLoadError("Could not load current settlement account. Refresh before making changes.");
+        return null;
+      }),
     ])
       .then(([banksList, settings]) => {
         if (mounted) {
@@ -97,25 +101,38 @@ export function PayoutSettingsTab() {
   // Auto-resolve account name when 10 digits are typed
   useEffect(() => {
     const cleanNum = accountNumber.trim().replace(/[^0-9]/g, "");
+    let cancelled = false;
     if (cleanNum.length === 10 && selectedBankCode) {
       setIsResolving(true);
       setResolveError("");
-      resolveBankAccount(cleanNum, selectedBankCode).then((res) => {
-        setIsResolving(false);
-        if (res.success && res.accountName) {
-          setResolvedAccountName(res.accountName);
-          setResolveError("");
-        } else {
-          setResolvedAccountName("");
-          setResolveError(res.error || "Could not verify account name.");
-        }
-      });
+      resolveBankAccount(cleanNum, selectedBankCode)
+        .then((res) => {
+          if (cancelled) return; // stale response for an old number/bank
+          setIsResolving(false);
+          if (res.success && res.accountName) {
+            setResolvedAccountName(res.accountName);
+            setResolveError("");
+          } else {
+            setResolvedAccountName("");
+            setResolveError(res.error || "Could not verify account name.");
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setIsResolving(false);
+            setResolvedAccountName("");
+            setResolveError("Could not verify account name. Check your connection.");
+          }
+        });
     } else {
       if (cleanNum.length < 10) {
         setResolvedAccountName("");
         setResolveError("");
       }
     }
+    return () => {
+      cancelled = true;
+    };
   }, [accountNumber, selectedBankCode]);
 
   const handleSave = (e: React.FormEvent) => {
@@ -154,10 +171,14 @@ export function PayoutSettingsTab() {
     });
   };
 
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setSaveError("Copy failed — long-press the code to copy it manually.");
+    }
   };
 
   if (loading) {
@@ -216,8 +237,18 @@ export function PayoutSettingsTab() {
                   <span className="rounded-lg bg-white dark:bg-slate-900 px-2.5 py-1 border border-emerald-200 dark:border-emerald-900">
                     {payoutSettings.bankName}
                   </span>
-                  <span className="rounded-lg bg-white dark:bg-slate-900 px-2.5 py-1 border border-emerald-200 dark:border-emerald-900 font-mono">
-                    {payoutSettings.accountNumber}
+                  <span className="inline-flex items-center gap-2 rounded-lg bg-white dark:bg-slate-900 px-2.5 py-1 border border-emerald-200 dark:border-emerald-900 font-mono">
+                    {showAccount
+                      ? payoutSettings.accountNumber
+                      : maskAccountNumber(payoutSettings.accountNumber)}
+                    <button
+                      type="button"
+                      onClick={() => setShowAccount((v) => !v)}
+                      aria-pressed={showAccount}
+                      className="font-sans text-[10px] font-bold text-emerald-700 hover:underline dark:text-emerald-300"
+                    >
+                      {showAccount ? "Hide" : "Show"}
+                    </button>
                   </span>
                   <span className="rounded-lg bg-white dark:bg-slate-900 px-2.5 py-1 border border-emerald-200 dark:border-emerald-900 uppercase">
                     {payoutSettings.accountName}
@@ -256,6 +287,11 @@ export function PayoutSettingsTab() {
             : "Enter your official Nigerian corporate or business bank account details below."}
         </p>
 
+        {loadError && (
+          <div role="alert" className="mt-3 rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-200 border border-amber-200 dark:border-amber-900">
+            {loadError}
+          </div>
+        )}
         {saveSuccess && (
           <div className="mt-3 rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">
             ✓ Payout Bank Account &amp; Paystack Subaccount successfully configured!
@@ -272,10 +308,11 @@ export function PayoutSettingsTab() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Bank Select */}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="payout-bank" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Settlement Bank <span className="text-red-500">*</span>
               </label>
               <select
+                id="payout-bank"
                 value={selectedBankCode}
                 onChange={(e) => {
                   setSelectedBankCode(e.target.value);
@@ -294,12 +331,15 @@ export function PayoutSettingsTab() {
 
             {/* Account Number */}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="payout-account" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 NUBAN Account Number <span className="text-red-500">*</span>
               </label>
               <div className="relative">
                 <input
+                  id="payout-account"
                   type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
                   maxLength={10}
                   value={accountNumber}
                   onChange={(e) => {

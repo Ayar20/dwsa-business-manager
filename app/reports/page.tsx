@@ -26,7 +26,10 @@ import {
 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils";
 import type { Transaction, CashierShift } from "@/types/database";
-import { getTransactions } from "@/app/actions/transactions";
+import { getTransactionsResult } from "@/app/actions/transactions";
+import { lagosPeriodRange, transactionDateString } from "@/lib/finance/period";
+import { formatLagosTime } from "@/lib/lagos-date";
+import { downloadCsv } from "@/lib/finance/csv";
 import { getStoreSettings, type StoreSettings } from "@/app/actions/settings";
 import { getStoreSubscription, type SubscriptionViewData } from "@/app/actions/billing";
 import { getShiftHistory } from "@/app/actions/shifts";
@@ -51,19 +54,26 @@ export default function ReportsPage() {
   const [store, setStore] = useState<StoreSettings | null>(null);
   const [subData, setSubData] = useState<SubscriptionViewData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [truncated, setTruncated] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setLoadError("");
     Promise.all([
-      getTransactions({ limit: 500 }), 
+      getTransactionsResult({ limit: 500 }),
       getStoreSettings(),
       getStoreSubscription().catch(() => null),
       getShiftHistory(15).catch(() => []),
       getTodayOwnerBriefing().catch(() => null)
     ])
-      .then(([data, storeData, subView, shiftData, briefData]) => {
+      .then(([ledger, storeData, subView, shiftData, briefData]) => {
         if (active) {
-          setTransactions(Array.isArray(data) ? data : []);
+          setTransactions(ledger.data);
+          setTruncated(Boolean(ledger.truncated));
+          if (!ledger.success) setLoadError(ledger.error || "Could not load report data.");
           setStore(storeData || null);
           setSubData(subView);
           setShifts(Array.isArray(shiftData) ? shiftData : []);
@@ -78,42 +88,32 @@ export default function ReportsPage() {
       })
       .catch((err) => {
         console.error("[Reports] Error loading data:", err);
-        if (active) setLoading(false);
+        if (active) {
+          setLoadError("Could not load report data. Totals below are not complete.");
+          setLoading(false);
+        }
       });
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [reloadKey]);
 
   const hasAdvancedAnalytics =
     subData?.subscription?.plan_tier === "growth" ||
     subData?.subscription?.plan_tier === "enterprise" ||
     subData?.subscription?.plan_tier === "pro";
 
-  const now = new Date();
-  const todayStr = now.toISOString().split("T")[0];
-
-  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .split("T")[0];
-
-  const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .split("T")[0];
+  // Lagos calendar periods (week = Monday-start, month = calendar month).
+  const range = lagosPeriodRange(period);
+  const todayStr = range.end;
 
   const safeTransactions = Array.isArray(transactions) ? transactions : [];
 
-  // Filter transactions for current period
   const periodTransactions = safeTransactions.filter((tx) => {
     if (!tx || !tx.date) return false;
-    const txDateStr =
-      typeof tx.date === "string"
-        ? tx.date.split("T")[0]
-        : new Date(tx.date).toISOString().split("T")[0];
-    if (period === "today") return txDateStr === todayStr;
-    if (period === "week") return txDateStr >= sevenDaysAgo;
-    return txDateStr >= thirtyDaysAgo;
+    const txDateStr = transactionDateString(tx.date);
+    return txDateStr >= range.start && txDateStr <= range.end;
   });
 
   const grossRevenue = periodTransactions
@@ -124,9 +124,8 @@ export default function ReportsPage() {
     .filter((t) => t && t.type === "expense")
     .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
 
-  // Micro-retail standard benchmark COGS (~70% of gross revenue)
-  const cogs = Math.round(grossRevenue * 0.70);
-  const grossProfit = Math.max(0, grossRevenue - cogs);
+  // No invented COGS: stock purchases are recorded as expenses, so net is
+  // simply inflows minus recorded outflows for the period.
   const netProfit = grossRevenue - operatingExpenses;
   const profitMargin = grossRevenue > 0 ? Math.round((netProfit / grossRevenue) * 100) : 0;
 
@@ -136,7 +135,7 @@ export default function ReportsPage() {
 
   expenseTransactions.forEach((t) => {
     const cat = t.category || "Other Expense";
-    expenseMap.set(cat, (expenseMap.get(cat) || 0) + Number(t.amount));
+    expenseMap.set(cat, (expenseMap.get(cat) || 0) + (Number(t.amount) || 0));
   });
 
   const expenseBreakdown = Array.from(expenseMap.entries())
@@ -163,56 +162,38 @@ export default function ReportsPage() {
     }))
     .sort((a, b) => b.amount - a.amount);
 
-  // CSV Export Handler
+  // CSV Export Handler (formula-injection-safe, Blob download)
   const handleExportCSV = () => {
     if (periodTransactions.length === 0) {
       alert("No transaction records to export for this period.");
       return;
     }
-
     const companyName = store?.name || "DWSA Business Manager";
-    const companyAddress = store?.address || "";
-    const companyPhone = store?.phone || "";
-
-    const headers = ["Date", "Type", "Payment Method", "Category", "Description", "Amount (NGN)"];
     const rows: (string | number)[][] = [
-      [`"COMPANY STATEMENT: ${companyName.replace(/"/g, '""')}"`],
-      ...(companyAddress ? [[`"ADDRESS: ${companyAddress.replace(/"/g, '""')}"`]] : []),
-      ...(companyPhone ? [[`"CONTACT: ${companyPhone.replace(/"/g, '""')}"`]] : []),
-      [`"REPORT PERIOD: ${period.toUpperCase()} (${todayStr})"`],
+      [`COMPANY STATEMENT: ${companyName}`],
+      ...(store?.address ? [[`ADDRESS: ${store.address}`]] : []),
+      ...(store?.phone ? [[`CONTACT: ${store.phone}`]] : []),
+      [`REPORT PERIOD: ${range.label} (Africa/Lagos)`],
+      ...(truncated
+        ? [["NOTE: Export covers the most recent 500 ledger entries only; older entries in this period are not included."]]
+        : []),
       [],
-      headers,
-    ];
-
-    periodTransactions.forEach((t) => {
-      rows.push([
-        typeof t.date === "string" ? t.date : new Date(t.date).toISOString().split("T")[0],
+      ["Date", "Type", "Payment Method", "Category", "Description", "Amount (NGN)"],
+      ...periodTransactions.map((t) => [
+        transactionDateString(t.date),
         t.type.toUpperCase(),
-        `"${(t.payment_method || "Cash").replace(/"/g, '""')}"`,
-        `"${(t.category || "").replace(/"/g, '""')}"`,
-        `"${(t.description || "").replace(/"/g, '""')}"`,
-        Number(t.amount).toFixed(2),
-      ]);
-    });
-
-    // Append summary footer
-    rows.push([]);
-    rows.push(["Summary", "", "", "Total Gross Inflows (NGN)", grossRevenue.toFixed(2)]);
-    rows.push(["Summary", "", "", "Total Outflows (NGN)", operatingExpenses.toFixed(2)]);
-    rows.push(["Summary", "", "", "Net Take-Home Profit (NGN)", netProfit.toFixed(2)]);
-
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      rows.map((e) => e.join(",")).join("\n");
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    const safeStoreName = companyName.toLowerCase().replace(/[^a-z0-9]/g, "_");
-    link.setAttribute("download", `${safeStoreName}_PnL_${period}_${todayStr}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+        t.payment_method || "Cash",
+        t.category || "",
+        t.description || "",
+        Number((Number(t.amount) || 0).toFixed(2)),
+      ]),
+      [],
+      ["Summary", "", "", "", "Total Gross Inflows (NGN)", Number(grossRevenue.toFixed(2))],
+      ["Summary", "", "", "", "Total Outflows (NGN)", Number(operatingExpenses.toFixed(2))],
+      ["Summary", "", "", "", "Net (Inflows - Outflows) (NGN)", Number(netProfit.toFixed(2))],
+    ];
+    const safeStoreName = companyName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    downloadCsv(`${safeStoreName}_PnL_${period}_${todayStr}.csv`, rows);
   };
 
   return (
@@ -224,7 +205,7 @@ export default function ReportsPage() {
             Profit &amp; Loss Analytics
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
-            Audited financial breakdown computed directly from your store transactions.
+            Computed from your recorded store transactions (Africa/Lagos dates). Stock purchases count as expenses.
           </p>
         </div>
 
@@ -232,6 +213,7 @@ export default function ReportsPage() {
           <div className="flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
             <button
               onClick={() => setPeriod("today")}
+              aria-pressed={period === "today"}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
                 period === "today"
                   ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white"
@@ -242,6 +224,7 @@ export default function ReportsPage() {
             </button>
             <button
               onClick={() => setPeriod("week")}
+              aria-pressed={period === "week"}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
                 period === "week"
                   ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white"
@@ -252,6 +235,7 @@ export default function ReportsPage() {
             </button>
             <button
               onClick={() => setPeriod("month")}
+              aria-pressed={period === "month"}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
                 period === "month"
                   ? "bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white"
@@ -281,6 +265,19 @@ export default function ReportsPage() {
         </div>
       ) : (
         <>
+          {loadError && (
+            <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+              <span>{loadError}</span>
+              <button type="button" onClick={() => setReloadKey((k) => k + 1)} className="shrink-0 rounded-lg bg-red-600 px-3 py-1.5 font-bold text-white hover:bg-red-700">
+                Retry
+              </button>
+            </div>
+          )}
+          {truncated && !loadError && (
+            <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+              Showing the most recent 500 ledger entries. If this period has older entries, totals are partial.
+            </div>
+          )}
           {/* Growth Upgrade Banner when on Starter Plan */}
           {!hasAdvancedAnalytics && (
             <div className="rounded-xl border border-emerald-500/40 bg-slate-900 p-4 text-white flex flex-col sm:flex-row items-center justify-between gap-3 shadow-md">
@@ -293,7 +290,7 @@ export default function ReportsPage() {
                     Unlock Comprehensive P&amp;L Intelligence &amp; Cost Analysis
                   </h3>
                   <p className="text-[11px] text-slate-300">
-                    You are currently viewing standard totals on the Starter Plan. Upgrade to Growth Plan for audited Gross Margins, COGS ratios, and expense breakdowns.
+                    You are currently viewing standard totals on the Starter Plan. Upgrade to Growth Plan (₦9,500/mo) for expense category breakdowns and deeper analysis.
                   </p>
                 </div>
               </div>
@@ -336,7 +333,7 @@ export default function ReportsPage() {
                 <span>Net Take-Home Profit</span>
                 <DollarSign className="h-4 w-4 text-emerald-600" />
               </div>
-              <div className={`mt-2 text-2xl font-bold ${netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-slate-900 dark:text-white"}`}>
+              <div className={`mt-2 text-2xl font-bold ${netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>
                 {formatCurrency(netProfit)}
               </div>
               <div className="mt-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
@@ -364,26 +361,10 @@ export default function ReportsPage() {
                   <span className="font-semibold text-slate-900 dark:text-slate-100">{formatCurrency(grossRevenue)}</span>
                 </div>
 
-                {hasAdvancedAnalytics ? (
-                  <>
-                    <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
-                      <span className="text-slate-600 dark:text-slate-400">Estimated Cost of Goods (COGS)</span>
-                      <span className="font-semibold text-slate-700 dark:text-slate-300">-{formatCurrency(cogs)}</span>
-                    </div>
-                    <div className="flex justify-between py-2 border-b border-slate-200 dark:border-slate-700 font-bold">
-                      <span className="text-slate-900 dark:text-slate-100">Gross Trading Profit</span>
-                      <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(grossProfit)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex items-center justify-between py-2.5 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                      <Lock className="h-3.5 w-3.5 text-slate-400" />
-                      <span>Gross Trading Profit &amp; COGS</span>
-                    </div>
-                    <span className="text-[11px] font-bold text-emerald-600">Growth Feature</span>
-                  </div>
-                )}
+                <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                  Cost of goods is not estimated here. Record stock purchases as
+                  expenses and they are included in operating expenses below.
+                </p>
 
                 <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                   <span className="text-slate-600 dark:text-slate-400">Daily Operating Expenses</span>
@@ -391,7 +372,7 @@ export default function ReportsPage() {
                 </div>
                 <div className="flex justify-between py-3 rounded-lg bg-emerald-50 px-3 dark:bg-emerald-950/40 font-bold text-sm sm:text-base">
                   <span className="text-emerald-900 dark:text-emerald-200">Net Business Profit</span>
-                  <span className={`${netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-slate-900 dark:text-white"}`}>
+                  <span className={`${netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-red-700 dark:text-red-300"}`}>
                     {formatCurrency(netProfit)}
                   </span>
                 </div>
@@ -442,14 +423,14 @@ export default function ReportsPage() {
                       Expense Category Breakdown is Locked
                     </h4>
                     <p className="mt-1 text-[11px] text-slate-500 max-w-xs mx-auto">
-                      Upgrade to Pro Supermarket &amp; Services to visualize cost drivers and expense allocation percentages.
+                      Upgrade to Growth (₦9,500/mo) to visualize cost drivers and expense allocation percentages.
                     </p>
                   </div>
                   <Link
                     href="/settings?tab=billing"
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 transition-all shadow-xs"
                   >
-                    <span>Upgrade to Pro</span>
+                    <span>Upgrade to Growth</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
@@ -582,7 +563,11 @@ export default function ReportsPage() {
                     onClick={async () => {
                       setBriefingSaving(true);
                       setBriefingMsg("");
-                      const res = await sendTestOwnerBriefing();
+                      const res = await sendTestOwnerBriefing().catch(() => ({
+                        success: false,
+                        channel: undefined,
+                        error: "Could not send briefing. Please try again.",
+                      }));
                       setBriefingSaving(false);
                       setBriefingMsg(
                         res.success
@@ -620,9 +605,12 @@ export default function ReportsPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] text-slate-300 mb-1">Owner WhatsApp Number</label>
+                      <label htmlFor="briefing-whatsapp" className="block text-[11px] text-slate-300 mb-1">Owner WhatsApp Number</label>
                       <input
-                        type="text"
+                        id="briefing-whatsapp"
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
                         value={briefingWhatsapp}
                         onChange={(e) => setBriefingWhatsapp(e.target.value)}
                         placeholder="+2348012345678"
@@ -630,9 +618,11 @@ export default function ReportsPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-300 mb-1">Owner Briefing Email</label>
+                      <label htmlFor="briefing-email" className="block text-[11px] text-slate-300 mb-1">Owner Briefing Email</label>
                       <input
+                        id="briefing-email"
                         type="email"
+                        autoComplete="email"
                         value={briefingEmail}
                         onChange={(e) => setBriefingEmail(e.target.value)}
                         placeholder="owner@store.com"
@@ -651,11 +641,11 @@ export default function ReportsPage() {
                         setBriefingMsg("");
                         const res = await updateBriefingSettings({
                           enabled: briefingEnabled,
-                          time: "21:00",
+                          time: briefingOverview.settings.time || "21:00",
                           email: briefingEmail,
                           whatsapp: briefingWhatsapp,
                           telegramChatId: briefingOverview.settings.telegramChatId,
-                        });
+                        }).catch(() => ({ success: false, error: "Save failed. Please try again." }));
                         setBriefingSaving(false);
                         setBriefingMsg(res.success ? "Briefing preferences saved!" : res.error || "Save failed");
                       }}
@@ -724,10 +714,10 @@ export default function ReportsPage() {
                             )}
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                            <div>{new Date(s.start_time).toLocaleDateString("en-GB", { day: "2-digit", month: "short" })}</div>
+                            <div>{new Date(s.start_time).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "Africa/Lagos" })}</div>
                             <div className="text-[10px] text-slate-400">
-                              {new Date(s.start_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                              {s.end_time ? ` - ${new Date(s.end_time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : " (Active)"}
+                              {formatLagosTime(s.start_time)}
+                              {s.end_time ? ` - ${formatLagosTime(s.end_time)}` : " (Active)"} WAT
                             </div>
                           </td>
                           <td className="py-3 px-3 text-right font-medium text-slate-700 dark:text-slate-300">

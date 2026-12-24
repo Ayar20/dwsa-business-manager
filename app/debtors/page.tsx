@@ -18,7 +18,7 @@ import {
   Check
 } from "lucide-react";
 import {
-  getCustomerCredits,
+  getCustomerCreditsResult,
   createCustomerCredit,
   recordCreditPayment,
   deleteCustomerCredit,
@@ -32,6 +32,8 @@ import { formatCurrency } from "@/lib/utils";
 
 export default function DebtorsPage() {
   const [credits, setCredits] = useState<CustomerCredit[]>([]);
+  const [error, setError] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState<"all" | "unpaid" | "partially_paid" | "settled">("all");
@@ -60,16 +62,18 @@ export default function DebtorsPage() {
       if (mounted) setReceiptContext(ctx);
     });
 
-    getCustomerCredits()
-      .then((data) => {
+    getCustomerCreditsResult()
+      .then((res) => {
+        if (!mounted) return;
+        if (res.success) setCredits(res.data);
+        else setError(res.error || "Could not load the debtors book.");
+        setLoading(false);
+      })
+      .catch(() => {
         if (mounted) {
-          setCredits(Array.isArray(data) ? data : []);
+          setError("Could not load the debtors book. Check your connection and try again.");
           setLoading(false);
         }
-      })
-      .catch((err) => {
-        console.error("[Debtors] Error loading credits:", err);
-        if (mounted) setLoading(false);
       });
     return () => {
       mounted = false;
@@ -118,12 +122,16 @@ export default function DebtorsPage() {
 
       if (res.success && res.data) {
         setCredits((prev) => [res.data!, ...prev]);
+        setError("");
         setIsAddOpen(false);
         setNewCustomerName("");
         setNewCustomerPhone("");
         setNewAmountDue("");
         setNewDescription("");
         setNewDueDate("");
+      } else {
+        setError(res.error || "Debtor record was not saved.");
+        setIsAddOpen(false);
       }
     });
   };
@@ -133,20 +141,29 @@ export default function DebtorsPage() {
     e.preventDefault();
     if (!selectedCredit) return;
     const amountNum = parseFloat(paymentAmount);
+    const balance = Number(selectedCredit.amount_due) - Number(selectedCredit.amount_paid);
     if (isNaN(amountNum) || amountNum <= 0) {
       alert("Please enter a valid payment amount.");
       return;
     }
+    if (amountNum > balance) {
+      alert(`Payment cannot be more than the balance owing (${formatCurrency(balance)}).`);
+      return;
+    }
 
     startTransition(async () => {
-      const res = await recordCreditPayment(selectedCredit.id, amountNum);
+      const res = await recordCreditPayment(selectedCredit.id, amountNum, paymentMethod);
       if (res.success && res.data) {
         setCredits((prev) =>
           prev.map((c) => (c.id === selectedCredit.id ? res.data! : c))
         );
+        setError("");
         setIsPaymentOpen(false);
         setSelectedCredit(null);
         setPaymentAmount("");
+      } else {
+        setError(res.error || "Payment was not recorded.");
+        setIsPaymentOpen(false);
       }
     });
   };
@@ -156,9 +173,14 @@ export default function DebtorsPage() {
     if (!confirm(`Are you sure you want to remove the debtor record for "${name}"?`)) {
       return;
     }
-    setCredits((prev) => prev.filter((c) => c.id !== id));
     startTransition(async () => {
-      await deleteCustomerCredit(id);
+      const res = await deleteCustomerCredit(id).catch(() => null);
+      if (res?.success) {
+        setCredits((prev) => prev.filter((c) => c.id !== id));
+        setError("");
+      } else {
+        setError(res?.error || "Debtor record was not deleted.");
+      }
     });
   };
 
@@ -231,7 +253,7 @@ export default function DebtorsPage() {
             Customer Credit Book (Debtors)
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
-            Track customer debts, log partial payments into daily revenue, and send WhatsApp reminders.
+            Track customer debts, record partial payments, and send WhatsApp reminders.
           </p>
         </div>
 
@@ -244,6 +266,12 @@ export default function DebtorsPage() {
           <span>Record New Debtor</span>
         </button>
       </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+          {error}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -275,7 +303,7 @@ export default function DebtorsPage() {
             {formatCurrency(totalPaid)}
           </p>
           <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-            Automatically logged into store revenue
+            Payments recorded against debts (POS credit sales were already counted as income at checkout)
           </p>
         </div>
 
@@ -631,13 +659,32 @@ export default function DebtorsPage() {
                   step="0.01"
                   required
                   placeholder="0.00"
+                  min="0.01"
+                  max={Number(selectedCredit.amount_due) - Number(selectedCredit.amount_paid)}
                   value={paymentAmount}
                   onChange={(e) => setPaymentAmount(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs font-bold text-emerald-700 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950"
                 />
                 <p className="mt-1 text-[11px] text-slate-400">
-                  This will automatically post as an <strong>Income Sale</strong> in your Daily Bookkeeping ledger.
+                  {selectedCredit.receipt_number
+                    ? "This was a POS credit sale already counted as income at checkout, so this payment will not be counted again."
+                    : "This will post as Customer Credit Payback income in your Daily Bookkeeping ledger."}
                 </p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Paid Via
+                </label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 py-2 px-3 text-xs focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="POS / Card">POS / Card</option>
+                </select>
               </div>
 
               <button

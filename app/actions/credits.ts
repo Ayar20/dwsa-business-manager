@@ -5,7 +5,9 @@ import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore, sql } from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { getPaystackSecretKey } from "@/lib/paystack";
-import { sanitizeString, sanitizeCurrencyAmount } from "@/lib/validation";
+import { sanitizeString } from "@/lib/validation";
+import { isValidDateString, lagosToday } from "@/lib/lagos-date";
+import { canonicalCustomerPhone, isPlausiblePhone } from "@/lib/customer-phone";
 import type { CustomerCredit } from "@/types/database";
 
 export interface CreateCustomerCreditInput {
@@ -21,8 +23,6 @@ export interface ActionResult<T> {
   data?: T;
   error?: string;
 }
-
-const DEMO_STORE_ID = "00000000-0000-0000-0000-000000000001";
 
 /**
  * Returns the authenticated store ID from the current session.
@@ -44,8 +44,8 @@ async function requireOwnerRole(): Promise<string> {
   if (!session?.storeId) {
     throw new Error("Unauthorized: A valid store session is required.");
   }
-  if (session.role !== "owner") {
-    throw new Error("Forbidden: Only business owners can delete debtor records.");
+  if (session.role !== "owner" && session.role !== "superadmin") {
+    throw new Error("Forbidden: Only the store owner can delete debtor records.");
   }
   return session.storeId;
 }
@@ -92,69 +92,47 @@ function normalizeCustomerCredit(raw: unknown): CustomerCredit {
   };
 }
 
-/**
- * Fetch all customer credit and debtor records for the active store.
- */
-export async function getCustomerCredits(): Promise<CustomerCredit[]> {
-  const session = await getSession();
-  const storeId = session?.storeId || DEMO_STORE_ID;
+export interface CustomerCreditsResult {
+  success: boolean;
+  data: CustomerCredit[];
+  error?: string;
+  isOwner: boolean;
+}
 
+/** Debtor book for the signed-in store only. No demo-store fallback. */
+export async function getCustomerCreditsResult(): Promise<CustomerCreditsResult> {
+  const session = await getSession();
+  if (!session?.storeId) {
+    return { success: false, data: [], isOwner: false, error: "Please sign in again to see the debtors book." };
+  }
+  const isOwner = session.role === "owner" || session.role === "superadmin";
   try {
-    const credits = await withStore<CustomerCredit[]>(storeId, async (client) => {
+    const data = await withStore<CustomerCredit[]>(session.storeId, async (client) => {
       const res = await client.query<Record<string, unknown>>(
-        `SELECT * FROM public.customer_credits 
-         WHERE store_id = $1 
-         ORDER BY 
+        `SELECT * FROM public.customer_credits
+         WHERE store_id = $1
+         ORDER BY
            CASE WHEN status = 'unpaid' THEN 1 WHEN status = 'partially_paid' THEN 2 ELSE 3 END,
            created_at DESC`,
-        [storeId]
+        [session.storeId]
       );
       return res.rows.map(normalizeCustomerCredit);
     });
-
-    if (credits) {
-      return credits;
-    }
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "DB query error";
-    console.warn("[getCustomerCredits] DB notice:", message);
+    return { success: true, data, isOwner };
+  } catch (err) {
+    console.error("[getCustomerCredits] Error:", err);
+    return {
+      success: false,
+      data: [],
+      isOwner,
+      error: "Could not load the debtors book. Check your connection and try again.",
+    };
   }
+}
 
-  // Fallback sample debtor records only for demo store in development when offline
-  if (process.env.NODE_ENV !== "production" && storeId === DEMO_STORE_ID) {
-    return [
-      {
-        id: "credit-1",
-        store_id: storeId,
-        customer_name: "Alhaji Musa (Shop 4)",
-        customer_phone: "+2348031234567",
-        amount_due: 14500,
-        amount_paid: 5000,
-        description: "2x Peak Milk Powder + 1x Devon King 5L (Balance remaining)",
-        due_date: new Date(Date.now() + 5 * 86400000).toISOString().split("T")[0],
-        status: "partially_paid",
-        receipt_number: "REC-261111-9104",
-        created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-      {
-        id: "credit-2",
-        store_id: storeId,
-        customer_name: "Mrs. Blessing Tailor",
-        customer_phone: "+2348029876543",
-        amount_due: 6200,
-        amount_paid: 0,
-        description: "1x Sunlight Detergent + 2x Eva Water Pack",
-        due_date: new Date(Date.now() + 2 * 86400000).toISOString().split("T")[0],
-        status: "unpaid",
-        receipt_number: "REC-261111-3829",
-        created_at: new Date(Date.now() - 1 * 86400000).toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-    ];
-  }
-
-  return [];
+export async function getCustomerCredits(): Promise<CustomerCredit[]> {
+  const res = await getCustomerCreditsResult();
+  return res.data;
 }
 
 /**
@@ -167,16 +145,25 @@ export async function createCustomerCredit(
   if (subscriptionError) return { success: false, error: subscriptionError };
   // Sanitize inputs before validation
   const customerName = sanitizeString(input.customerName, 120);
-  const customerPhone = sanitizeString(input.customerPhone, 20) || undefined;
+  const phoneRaw = sanitizeString(input.customerPhone, 25);
   const description = sanitizeString(input.description, 500) || undefined;
-  const amountDue = sanitizeCurrencyAmount(input.amountDue);
+  const amountRaw = Number(input.amountDue);
+  const dueDate = input.dueDate?.trim() || null;
 
   if (!customerName) {
     return { success: false, error: "Please enter a valid customer name." };
   }
-  if (amountDue <= 0) {
+  if (!Number.isFinite(amountRaw) || amountRaw <= 0 || amountRaw > 100_000_000) {
     return { success: false, error: "Please enter a valid debt amount greater than zero." };
   }
+  if (phoneRaw && !isPlausiblePhone(phoneRaw)) {
+    return { success: false, error: "Enter a valid customer phone number, or leave it blank." };
+  }
+  if (dueDate && !isValidDateString(dueDate)) {
+    return { success: false, error: "Enter a valid due date." };
+  }
+  const amountDue = Math.round(amountRaw * 100) / 100;
+  const customerPhone = phoneRaw ? canonicalCustomerPhone(phoneRaw) : undefined;
 
   const storeId = await requireStoreId();
 
@@ -193,7 +180,7 @@ export async function createCustomerCredit(
           customerPhone || null,
           amountDue,
           description || null,
-          input.dueDate || null,
+          dueDate,
         ]
       );
       return normalizeCustomerCredit(res.rows[0]);
@@ -205,64 +192,57 @@ export async function createCustomerCredit(
     const message = err instanceof Error ? err.message : "Failed to record credit";
     console.warn("[createCustomerCredit] DB notice:", message);
 
-    if (process.env.NODE_ENV === "production") {
-      return { success: false, error: "Database error: unable to save credit record. Please try again." };
-    }
-
-    const fallback: CustomerCredit = {
-      id: `credit-${Date.now()}`,
-      store_id: storeId,
-      customer_name: customerName,
-      customer_phone: customerPhone || null,
-      amount_due: amountDue,
-      amount_paid: 0,
-      description: description || null,
-      due_date: input.dueDate || null,
-      status: "unpaid",
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    revalidatePath("/debtors");
-    return { success: true, data: fallback };
+    return { success: false, error: "Database error: unable to save credit record. Please try again." };
   }
 }
 
 /**
- * Records a partial or full payment toward an outstanding customer debt.
- * Automatically posts an income entry to the store's bookkeeping ledger.
+ * Records a partial or full payment toward an outstanding debt.
+ * - Overpayment and paying a settled debt are refused.
+ * - Income is posted only for manually-created debts. A POS credit sale was
+ *   already recorded as income at checkout (it has a receipt_number), so
+ *   posting recovery income again double-counted the same sale.
  */
 export async function recordCreditPayment(
   creditId: string,
-  paymentAmount: number
+  paymentAmount: number,
+  paymentMethod?: string
 ): Promise<ActionResult<CustomerCredit>> {
   const subscriptionError = await checkActiveSubscription();
   if (subscriptionError) return { success: false, error: subscriptionError };
-  if (paymentAmount <= 0) {
+  const amountRaw = Number(paymentAmount);
+  if (!Number.isFinite(amountRaw) || amountRaw <= 0 || amountRaw > 100_000_000) {
     return { success: false, error: "Payment amount must be greater than zero." };
   }
+  const amount = Math.round(amountRaw * 100) / 100;
+  const method = ["Cash", "POS / Card", "Bank Transfer", "Paystack"].includes(paymentMethod || "")
+    ? (paymentMethod as string)
+    : "Cash";
 
   const storeId = await requireStoreId();
-  const txDate = new Date().toISOString().split("T")[0];
+  const txDate = lagosToday();
 
   try {
     const updated = await withStore<CustomerCredit>(storeId, async (client) => {
-      // 1. Fetch current credit with row-level lock against concurrent payment race conditions
-      const cur = await client.query<CustomerCredit>(
+      const cur = await client.query<Record<string, unknown>>(
         `SELECT * FROM public.customer_credits WHERE id = $1 AND store_id = $2 FOR UPDATE`,
         [creditId, storeId]
       );
-
-      if (cur.rows.length === 0) {
-        throw new Error("Credit record not found.");
+      if (cur.rows.length === 0) throw new Error("Credit record not found in your store.");
+      const row = normalizeCustomerCredit(cur.rows[0]);
+      const remaining = Math.round((row.amount_due - row.amount_paid) * 100) / 100;
+      if (remaining <= 0 || row.status === "settled") {
+        throw new Error("This debt is already fully settled.");
       }
+      if (amount > remaining + 0.005) {
+        throw new Error(
+          `Payment is more than the balance owing (${remaining.toLocaleString("en-NG")}). Record at most the balance.`
+        );
+      }
+      const newPaid = Math.round((row.amount_paid + amount) * 100) / 100;
+      const newStatus = newPaid >= row.amount_due - 0.005 ? "settled" : "partially_paid";
 
-      const row = cur.rows[0];
-      const newPaid = Number(row.amount_paid) + paymentAmount;
-      const newStatus = newPaid >= Number(row.amount_due) ? "settled" : "partially_paid";
-
-      // 2. Update debt record
-      const updateRes = await client.query<CustomerCredit>(
+      const updateRes = await client.query<Record<string, unknown>>(
         `UPDATE public.customer_credits
          SET amount_paid = $1, status = $2, updated_at = NOW()
          WHERE id = $3 AND store_id = $4
@@ -270,17 +250,21 @@ export async function recordCreditPayment(
         [newPaid, newStatus, creditId, storeId]
       );
 
-      // 3. Log income transaction in daily ledger
-      await client.query(
-        `INSERT INTO public.transactions (store_id, type, category, amount, description, date)
-         VALUES ($1, 'income', 'Sales', $2, $3, $4)`,
-        [
-          storeId,
-          paymentAmount,
-          `[DEBT RECOVERY] Payment from ${row.customer_name} (Owed ₦${Number(row.amount_due).toLocaleString()})`,
-          txDate,
-        ]
-      );
+      if (!row.receipt_number) {
+        await client.query(
+          `INSERT INTO public.transactions
+             (store_id, type, category, amount, description, date, payment_method, customer_phone)
+           VALUES ($1, 'income', 'Customer Credit Payback', $2, $3, $4, $5, $6)`,
+          [
+            storeId,
+            amount,
+            `[DEBT RECOVERY] Payment from ${row.customer_name} (Owed ${row.amount_due.toLocaleString("en-NG")})`,
+            txDate,
+            method,
+            row.customer_phone || null,
+          ]
+        );
+      }
 
       return normalizeCustomerCredit(updateRes.rows[0]);
     });
@@ -289,7 +273,6 @@ export async function recordCreditPayment(
     revalidatePath("/transactions");
     revalidatePath("/");
     revalidatePath("/reports");
-
     return { success: true, data: updated };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to record payment";
@@ -309,6 +292,15 @@ export async function deleteCustomerCredit(creditId: string): Promise<ActionResu
     const storeId = await requireOwnerRole();
 
     await withStore(storeId, async (client) => {
+      const cur = await client.query<{ amount_paid: number }>(
+        `SELECT amount_paid FROM public.customer_credits
+         WHERE id = $1 AND store_id = $2 FOR UPDATE`,
+        [creditId, storeId]
+      );
+      if (cur.rows.length === 0) throw new Error("Debtor record not found in your store.");
+      if (Number(cur.rows[0].amount_paid) > 0) {
+        throw new Error("This debt already has payments recorded and cannot be deleted — the payment history must be kept.");
+      }
       await client.query(
         `DELETE FROM public.customer_credits WHERE id = $1 AND store_id = $2`,
         [creditId, storeId]
@@ -340,7 +332,7 @@ export async function createDebtorPaymentLink(
   const subscriptionError = await checkActiveSubscription();
   if (subscriptionError) return { success: false, error: subscriptionError };
   try {
-    const storeId = await requireStoreId();
+    const storeId = await requireOwnerRole();
 
     const credit = await withStore<CustomerCredit | null>(storeId, async (client) => {
       const res = await client.query<Record<string, unknown>>(
@@ -364,19 +356,9 @@ export async function createDebtorPaymentLink(
     const secretKey = getPaystackSecretKey();
 
     if (!secretKey) {
-      if (process.env.NODE_ENV === "production") {
-        return {
-          success: false,
-          error: "Paystack Secret Key is not configured. Please add it in environment settings.",
-        };
-      }
       return {
-        success: true,
-        data: {
-          paymentUrl: `https://checkout.paystack.com/sample?reference=${reference}`,
-          reference,
-          amount: remaining,
-        },
+        success: false,
+        error: "Online payment links are not configured for this store yet. Collect payment in store and record it here.",
       };
     }
 

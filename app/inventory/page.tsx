@@ -19,18 +19,17 @@ import {
   Sparkles,
   Printer,
   CheckSquare,
-  Square,
   Camera,
   CalendarClock
 } from "lucide-react";
 import { formatCurrency } from "@/lib/utils";
 import type { Product, Supplier } from "@/types/database";
 import type { ReceiptData, ReceiptContext } from "@/types/receipt";
-import { getProducts, adjustStock, deleteProduct } from "@/app/actions/products";
+import { getProducts, getProductsResult, adjustStock, deleteProduct } from "@/app/actions/products";
+import { checkoutPOS } from "@/app/actions/pos";
+import { lagosToday, addDaysToDateString } from "@/lib/lagos-date";
 import { getSuppliers } from "@/app/actions/suppliers";
-import { createTransaction } from "@/app/actions/transactions";
 import { getReceiptContext } from "@/app/actions/settings";
-import { generateReceiptNumber } from "@/lib/receipt";
 import { ProductModal } from "@/components/inventory/ProductModal";
 import { ReceiptModal } from "@/components/receipt/ReceiptModal";
 import { BarcodeScannerModal } from "@/components/scanner/BarcodeScannerModal";
@@ -40,6 +39,9 @@ import { InvoiceOCRModal } from "@/components/inventory/InvoiceOCRModal";
 
 export default function InventoryPage() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [isOwner, setIsOwner] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
@@ -91,16 +93,19 @@ export default function InventoryPage() {
     getSuppliers().then((sups) => {
       if (mounted) setSuppliers(sups);
     });
-    getProducts()
-      .then((data) => {
+    getProductsResult()
+      .then((res) => {
+        if (!mounted) return;
+        setIsOwner(res.isOwner);
+        if (res.success) setProducts(res.data);
+        else setLoadError(res.error || "Could not load inventory.");
+        setLoading(false);
+      })
+      .catch(() => {
         if (mounted) {
-          setProducts(Array.isArray(data) ? data : []);
+          setLoadError("Could not load inventory. Check your connection and try again.");
           setLoading(false);
         }
-      })
-      .catch((err) => {
-        console.error("[Inventory] Error fetching products:", err);
-        if (mounted) setLoading(false);
       });
     return () => {
       mounted = false;
@@ -108,11 +113,15 @@ export default function InventoryPage() {
   }, []);
 
   const handleQuickSellAndReceipt = (product: Product) => {
-    if (!product.is_service && product.quantity <= 0) {
-      alert(`Cannot sell "${product.name}" — product is out of stock.`);
+    setActionError("");
+    if (!product.is_service && product.expiry_date && product.expiry_date < lagosToday()) {
+      setActionError(`"${product.name}" expired on ${product.expiry_date} and cannot be sold.`);
       return;
     }
-
+    if (!product.is_service && product.quantity <= 0) {
+      setActionError(`Cannot sell "${product.name}" — product is out of stock.`);
+      return;
+    }
     const input = prompt(
       product.is_service
         ? `Enter count/sessions of "${product.name}" to bill:`
@@ -120,78 +129,34 @@ export default function InventoryPage() {
       "1"
     );
     if (!input) return;
-
-    const qty = parseInt(input, 10);
-    if (isNaN(qty) || qty <= 0) {
-      alert("Please enter a valid positive quantity.");
+    const qty = Number(input);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      setActionError("Please enter a valid whole-number quantity.");
       return;
     }
-
     if (!product.is_service && qty > product.quantity) {
-      if (!confirm(`Warning: You only have ${product.quantity} in stock. Record sale of ${qty} anyway?`)) {
-        return;
-      }
+      setActionError(`Only ${product.quantity} in stock for "${product.name}". Sell at most that quantity, or restock first.`);
+      return;
     }
-
-    const totalAmount = product.unit_price * qty;
-    const now = new Date();
-
-    // Optimistic local stock decrement (only for physical goods)
-    if (!product.is_service) {
-      setProducts((prev) =>
-        prev.map((p) =>
-          p.id === product.id ? { ...p, quantity: Math.max(0, p.quantity - qty) } : p
-        )
-      );
-    }
-
-    // Call server action to log sale and decrement inventory
+    // Record through POS so stock, ledger and the stored receipt agree.
+    // The receipt is shown only after the server confirms the sale.
     startTransition(async () => {
-      await createTransaction({
-        type: "income",
-        category: "Sales",
-        amount: totalAmount,
-        description: `${qty}x ${product.name}`,
-        productId: product.id,
-        quantitySold: qty,
+      const res = await checkoutPOS({
+        items: [{ productId: product.id, name: product.name, quantity: qty, unitPrice: product.unit_price }],
+        paymentMethod: "Cash",
       });
+      if (res.success && res.receipt) {
+        setSelectedReceipt(res.receipt);
+        setIsReceiptOpen(true);
+        if (!product.is_service) {
+          setProducts((prev) =>
+            prev.map((p) => (p.id === product.id ? { ...p, quantity: Math.max(0, p.quantity - qty) } : p))
+          );
+        }
+      } else {
+        setActionError(res.error || "Sale was not recorded. Please try again.");
+      }
     });
-
-    // Build receipt
-    const receipt: ReceiptData = {
-      receiptNumber: generateReceiptNumber(),
-      date: now.toLocaleDateString("en-GB", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      }),
-      time: now.toLocaleTimeString("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      storeName: receiptContext?.storeName || "My Retail Store",
-      storeAddress: receiptContext?.address,
-      storePhone: receiptContext?.phone,
-      storeEmail: receiptContext?.email,
-      storeLogo: receiptContext?.logoUrl || "/icon-192.png",
-      currency: receiptContext?.currency || "NGN",
-      cashierName: receiptContext?.cashierName || "Store Cashier",
-      paymentMethod: "Cash",
-      items: [
-        {
-          name: product.name,
-          quantity: qty,
-          unitPrice: product.unit_price,
-          total: totalAmount,
-        },
-      ],
-      subtotal: totalAmount,
-      discount: 0,
-      total: totalAmount,
-    };
-
-    setSelectedReceipt(receipt);
-    setIsReceiptOpen(true);
   };
 
   const handleOpenAdd = () => {
@@ -217,14 +182,14 @@ export default function InventoryPage() {
   };
 
   const handleQuickAdjust = (product: Product, delta: number) => {
-    const newQty = Math.max(0, product.quantity + delta);
-    // Optimistic update
-    setProducts((prev) =>
-      prev.map((p) => (p.id === product.id ? { ...p, quantity: newQty } : p))
-    );
-
+    setActionError("");
     startTransition(async () => {
-      await adjustStock(product.id, delta);
+      const res = await adjustStock(product.id, delta);
+      if (res.success && res.data) {
+        setProducts((prev) => prev.map((p) => (p.id === product.id ? res.data! : p)));
+      } else {
+        setActionError(res.error || "Stock was not changed.");
+      }
     });
   };
 
@@ -232,10 +197,14 @@ export default function InventoryPage() {
     if (!confirm(`Are you sure you want to remove "${productName}" from your inventory?`)) {
       return;
     }
-
-    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    setActionError("");
     startTransition(async () => {
-      await deleteProduct(productId);
+      const res = await deleteProduct(productId);
+      if (res.success) {
+        setProducts((prev) => prev.filter((p) => p.id !== productId));
+      } else {
+        setActionError(res.error || "Product was not deleted.");
+      }
     });
   };
 
@@ -248,7 +217,7 @@ export default function InventoryPage() {
   const lowStockProducts = products.filter(
     (p) => !p.is_service && p.quantity <= (p.reorder_threshold ?? 5)
   );
-  const thirtyDaysFromNowStr = new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0];
+  const thirtyDaysFromNowStr = addDaysToDateString(lagosToday(), 30);
   const expiringProducts = products.filter(
     (p) => !p.is_service && p.expiry_date && p.expiry_date <= thirtyDaysFromNowStr
   );
@@ -384,6 +353,17 @@ export default function InventoryPage() {
           </button>
         </div>
       </div>
+
+      {(loadError || actionError) && (
+        <div className="rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-semibold text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+          {loadError || actionError}
+        </div>
+      )}
+      {!loading && !isOwner && !loadError && (
+        <div className="rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+          You are signed in as staff: you can view stock and sell, but only the store owner can add or edit products, change prices or adjust stock. Cost prices are hidden.
+        </div>
+      )}
 
       {/* Batch Selection Action Bar */}
       {batchSelectedIds.size > 0 && (
@@ -610,9 +590,11 @@ export default function InventoryPage() {
                         <span className="font-black text-xs sm:text-sm text-emerald-700 dark:text-emerald-400">
                           {formatCurrency(item.unit_price)}
                         </span>
-                        <p className="text-[10px] text-slate-400">
-                          Cost: {formatCurrency(item.unit_cost)}
-                        </p>
+                        {item.cost_visible && (
+                          <p className="text-[10px] text-slate-400">
+                            Cost: {item.cost_visible ? formatCurrency(item.unit_cost) : "—"}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -831,13 +813,13 @@ export default function InventoryPage() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-right font-medium text-slate-600 dark:text-slate-300">
-                          {formatCurrency(item.unit_cost)}
+                          {item.cost_visible ? formatCurrency(item.unit_cost) : "—"}
                         </td>
                         <td className="px-4 py-3 text-right font-bold text-slate-900 dark:text-slate-100">
                           {formatCurrency(item.unit_price)}
                         </td>
                         <td className="px-4 py-3 text-right font-semibold text-emerald-600 dark:text-emerald-400">
-                          +{formatCurrency(margin)} ({marginPercent}%)
+                          {item.cost_visible ? `+${formatCurrency(margin)} (${marginPercent}%)` : "—"}
                         </td>
                         <td className="px-4 py-3 text-center">
                           <div className="flex items-center justify-center gap-1.5">

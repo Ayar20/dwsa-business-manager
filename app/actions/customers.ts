@@ -3,7 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { checkActiveSubscription } from "@/lib/subscription";
 import { withStore } from "@/lib/db";
-import { getSession } from "@/lib/auth/session";
+import { getSession, type SessionData } from "@/lib/auth/session";
+import { sanitizeString } from "@/lib/validation";
+import {
+  canonicalCustomerPhone,
+  customerPhoneVariants,
+  isPlausiblePhone,
+} from "@/lib/customer-phone";
 import type { Customer, VipTier } from "@/types/database";
 
 export interface ActionResult<T> {
@@ -12,15 +18,23 @@ export interface ActionResult<T> {
   error?: string;
 }
 
+function isOwner(session: SessionData | null): boolean {
+  return session?.role === "owner" || session?.role === "superadmin";
+}
+
 function calculateVipTier(totalSpend: number): VipTier {
-  if (totalSpend >= 1000000) return "Platinum";
-  if (totalSpend >= 400000) return "Gold";
-  if (totalSpend >= 150000) return "Silver";
-  if (totalSpend >= 50000) return "Bronze";
+  if (totalSpend >= 1_000_000) return "Platinum";
+  if (totalSpend >= 400_000) return "Gold";
+  if (totalSpend >= 150_000) return "Silver";
+  if (totalSpend >= 50_000) return "Bronze";
   return "Regular";
 }
 
-function normalizeCustomer(raw: unknown): Customer {
+/**
+ * Staff sessions get only what the POS counter needs (name, tier, points,
+ * visits). Lifetime spend, email, address and notes are owner-only.
+ */
+function normalizeCustomer(raw: unknown, fullAccess: boolean): Customer {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const totalSpend = Number(r.total_spend || 0);
   return {
@@ -28,71 +42,116 @@ function normalizeCustomer(raw: unknown): Customer {
     store_id: String(r.store_id),
     full_name: String(r.full_name || "Customer"),
     phone: String(r.phone || ""),
-    email: r.email ? String(r.email) : null,
-    address: r.address ? String(r.address) : null,
-    total_spend: totalSpend,
+    email: fullAccess && r.email ? String(r.email) : null,
+    address: fullAccess && r.address ? String(r.address) : null,
+    total_spend: fullAccess ? totalSpend : 0,
     visits_count: Number(r.visits_count || 0),
     loyalty_points: Number(r.loyalty_points || 0),
     vip_tier: (r.vip_tier as VipTier) || calculateVipTier(totalSpend),
-    notes: r.notes ? String(r.notes) : null,
-    created_at: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
-    updated_at: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+    notes: fullAccess && r.notes ? String(r.notes) : null,
+    created_at: r.created_at ? String(r.created_at) : "",
+    updated_at: r.updated_at ? String(r.updated_at) : "",
   };
 }
 
-/**
- * Looks up customer profile and loyalty tier by phone number for POS checkout.
- */
+/** POS lookup by phone, matching legacy stored formats of the same number. */
 export async function lookupCustomerByPhone(phone: string): Promise<Customer | null> {
   const session = await getSession();
-  if (!session?.storeId) return null;
-
-  const cleanPhone = phone.trim().replace(/[^0-9+]/g, "");
-  if (!cleanPhone || cleanPhone.length < 5) return null;
-
+  if (!session?.storeId || !isPlausiblePhone(phone)) return null;
   try {
     return await withStore<Customer | null>(session.storeId, async (client) => {
-      const res = await client.query(
-        `SELECT * FROM public.customers 
-         WHERE store_id = $1 AND phone = $2 
-         LIMIT 1`,
-        [session.storeId, cleanPhone]
+      const res = await client.query<Record<string, unknown>>(
+        `SELECT * FROM public.customers
+         WHERE store_id = $1 AND phone = ANY($2::TEXT[])
+         ORDER BY created_at ASC LIMIT 1`,
+        [session.storeId, customerPhoneVariants(phone)]
       );
       if (res.rows.length === 0) return null;
-      return normalizeCustomer(res.rows[0]);
+      return normalizeCustomer(res.rows[0], isOwner(session));
     });
   } catch (err) {
-    console.warn("[lookupCustomerByPhone] Notice:", err);
+    console.error("[lookupCustomerByPhone] Error:", err);
     return null;
   }
 }
 
-/**
- * Returns customers list for directory and VIP loyalty management.
- */
-export async function getCustomers(limit = 100): Promise<Customer[]> {
-  const session = await getSession();
-  if (!session?.storeId) return [];
+export interface CustomersResult {
+  success: boolean;
+  data: Customer[];
+  error?: string;
+  isOwner: boolean;
+  /** Store-wide totals across ALL customers, not just the page returned. */
+  totals: { customers: number; vipMembers: number; lifetimeSpend: number; loyaltyPoints: number };
+}
 
+const EMPTY_TOTALS = { customers: 0, vipMembers: 0, lifetimeSpend: 0, loyaltyPoints: 0 };
+
+/** Customer directory is owner-only: it exposes every customer's phone and spend. */
+export async function getCustomersResult(limit = 200): Promise<CustomersResult> {
+  const session = await getSession();
+  if (!session?.storeId) {
+    return { success: false, data: [], isOwner: false, totals: EMPTY_TOTALS, error: "Please sign in again." };
+  }
+  if (!isOwner(session)) {
+    return {
+      success: false,
+      data: [],
+      isOwner: false,
+      totals: EMPTY_TOTALS,
+      error: "The customer directory is only available to the store owner. You can still look a customer up by phone at the POS counter.",
+    };
+  }
+  const safeLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 200)));
   try {
-    return await withStore<Customer[]>(session.storeId, async (client) => {
-      const res = await client.query(
-        `SELECT * FROM public.customers 
-         WHERE store_id = $1 
-         ORDER BY total_spend DESC LIMIT $2`,
-        [session.storeId, limit]
+    const { data, totals } = await withStore(session.storeId, async (client) => {
+      const agg = await client.query<Record<string, unknown>>(
+        `SELECT COUNT(*) AS customers,
+                COUNT(*) FILTER (WHERE COALESCE(vip_tier, 'Regular') <> 'Regular') AS vip,
+                COALESCE(SUM(total_spend), 0) AS spend,
+                COALESCE(SUM(loyalty_points), 0) AS points
+         FROM public.customers WHERE store_id = $1`,
+        [session.storeId]
       );
-      return res.rows.map(normalizeCustomer);
+      const res = await client.query<Record<string, unknown>>(
+        `SELECT * FROM public.customers
+         WHERE store_id = $1
+         ORDER BY total_spend DESC, created_at ASC
+         LIMIT $2`,
+        [session.storeId, safeLimit]
+      );
+      const a = agg.rows[0] ?? {};
+      return {
+        data: res.rows.map((r) => normalizeCustomer(r, true)),
+        totals: {
+          customers: Number(a.customers || 0),
+          vipMembers: Number(a.vip || 0),
+          lifetimeSpend: Number(a.spend || 0),
+          loyaltyPoints: Number(a.points || 0),
+        },
+      };
     });
+    return { success: true, data, isOwner: true, totals };
   } catch (err) {
-    console.warn("[getCustomers] Error:", err);
-    return [];
+    console.error("[getCustomers] Error:", err);
+    return {
+      success: false,
+      data: [],
+      isOwner: true,
+      totals: EMPTY_TOTALS,
+      error: "Could not load customers. Check your connection and try again.",
+    };
   }
 }
 
+export async function getCustomers(limit = 100): Promise<Customer[]> {
+  const res = await getCustomersResult(limit);
+  return res.data;
+}
+
 /**
- * Called automatically after a POS sale or manually to update customer stats and loyalty points.
- * Rule: 1 Loyalty Point per ₦100 spent.
+ * Manual loyalty adjustment. Owner-only: as a plain server action this was
+ * callable by any staff session to inflate spend/points without a sale.
+ * Normal POS sales update loyalty inside checkoutPOS.
  */
 export async function upsertCustomerOnSale(
   phone: string,
@@ -103,65 +162,61 @@ export async function upsertCustomerOnSale(
   if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
-
-  const cleanPhone = phone.trim().replace(/[^0-9+]/g, "");
-  if (!cleanPhone) return { success: false, error: "Phone number required" };
-
-  const cleanAmount = Math.max(0, Number(amountSpent) || 0);
+  if (!isOwner(session)) {
+    return { success: false, error: "Forbidden: Only the store owner can adjust customer loyalty manually." };
+  }
+  if (!isPlausiblePhone(phone)) return { success: false, error: "Enter a valid phone number." };
+  const amount = Number(amountSpent);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 100_000_000) {
+    return { success: false, error: "Amount spent cannot be negative." };
+  }
+  const cleanAmount = Math.round(amount * 100) / 100;
   const earnedPoints = Math.floor(cleanAmount / 100);
-  const customerName = name?.trim() || "Customer";
+  const canonical = canonicalCustomerPhone(phone);
+  const customerName = sanitizeString(name, 120);
 
   try {
     const customer = await withStore<Customer>(session.storeId, async (client) => {
-      const existing = await client.query(
-        `SELECT * FROM public.customers WHERE store_id = $1 AND phone = $2 LIMIT 1`,
-        [session.storeId, cleanPhone]
+      const existing = await client.query<Record<string, unknown>>(
+        `SELECT * FROM public.customers
+         WHERE store_id = $1 AND phone = ANY($2::TEXT[])
+         ORDER BY created_at ASC LIMIT 1 FOR UPDATE`,
+        [session.storeId, customerPhoneVariants(phone)]
       );
-
       if (existing.rows.length > 0) {
-        const cur = normalizeCustomer(existing.rows[0]);
-        const newSpend = cur.total_spend + cleanAmount;
-        const newVisits = cur.visits_count + 1;
-        const newPoints = cur.loyalty_points + earnedPoints;
-        const newTier = calculateVipTier(newSpend);
-
-        const updateRes = await client.query(
+        const cur = normalizeCustomer(existing.rows[0], true);
+        const newSpend = Math.round((cur.total_spend + cleanAmount) * 100) / 100;
+        const res = await client.query<Record<string, unknown>>(
           `UPDATE public.customers
-           SET full_name = CASE WHEN $1 <> 'Customer' THEN $1 ELSE full_name END,
-               total_spend = $2,
-               visits_count = $3,
-               loyalty_points = $4,
+           SET phone = $1,
+               full_name = CASE WHEN $2 <> '' THEN $2 ELSE full_name END,
+               total_spend = $3,
+               visits_count = visits_count + 1,
+               loyalty_points = loyalty_points + $4,
                vip_tier = $5,
                updated_at = NOW()
            WHERE id = $6 AND store_id = $7
            RETURNING *`,
-          [customerName, newSpend, newVisits, newPoints, newTier, cur.id, session.storeId]
+          [canonical, customerName, newSpend, earnedPoints, calculateVipTier(newSpend), cur.id, session.storeId]
         );
-        return normalizeCustomer(updateRes.rows[0]);
-      } else {
-        const newTier = calculateVipTier(cleanAmount);
-        const insertRes = await client.query(
-          `INSERT INTO public.customers (
-             store_id, full_name, phone, total_spend, visits_count, loyalty_points, vip_tier
-           ) VALUES ($1, $2, $3, $4, 1, $5, $6)
-           RETURNING *`,
-          [session.storeId, customerName, cleanPhone, cleanAmount, earnedPoints, newTier]
-        );
-        return normalizeCustomer(insertRes.rows[0]);
+        return normalizeCustomer(res.rows[0], true);
       }
+      const res = await client.query<Record<string, unknown>>(
+        `INSERT INTO public.customers
+           (store_id, full_name, phone, total_spend, visits_count, loyalty_points, vip_tier)
+         VALUES ($1,$2,$3,$4,1,$5,$6) RETURNING *`,
+        [session.storeId, customerName || "Customer", canonical, cleanAmount, earnedPoints, calculateVipTier(cleanAmount)]
+      );
+      return normalizeCustomer(res.rows[0], true);
     });
-
     revalidatePath("/customers");
     return { success: true, data: customer };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to record customer loyalty";
-    return { success: false, error: msg };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to record customer loyalty" };
   }
 }
 
-/**
- * Redeems customer loyalty points for a discount (e.g. 100 points = ₦500).
- */
+/** Owner-only manual redemption, atomic against the real balance. */
 export async function redeemCustomerPoints(
   customerId: string,
   pointsToRedeem: number
@@ -170,41 +225,35 @@ export async function redeemCustomerPoints(
   if (subscriptionError) return { success: false, error: subscriptionError };
   const session = await getSession();
   if (!session?.storeId) return { success: false, error: "Unauthorized" };
-
-  const cleanPoints = Math.max(1, Math.floor(Number(pointsToRedeem) || 0));
-
+  if (!isOwner(session)) {
+    return { success: false, error: "Forbidden: Only the store owner can redeem points manually. Staff redeem points during POS checkout." };
+  }
+  const points = Number(pointsToRedeem);
+  if (!Number.isInteger(points) || points < 1) {
+    return { success: false, error: "Points to redeem must be a whole number of at least 1." };
+  }
   try {
     const updated = await withStore<Customer>(session.storeId, async (client) => {
-      const res = await client.query(
-        `SELECT * FROM public.customers WHERE id = $1 AND store_id = $2`,
-        [customerId, session.storeId]
-      );
-      if (res.rows.length === 0) throw new Error("Customer not found.");
-      const cur = normalizeCustomer(res.rows[0]);
-
-      if (cur.loyalty_points < cleanPoints) {
-        throw new Error(
-          `Customer only has ${cur.loyalty_points} points available to redeem.`
-        );
-      }
-
-      const newPoints = cur.loyalty_points - cleanPoints;
-      const updateRes = await client.query(
+      const res = await client.query<Record<string, unknown>>(
         `UPDATE public.customers
-         SET loyalty_points = $1,
-             updated_at = NOW()
-         WHERE id = $2 AND store_id = $3
+         SET loyalty_points = loyalty_points - $1, updated_at = NOW()
+         WHERE id = $2 AND store_id = $3 AND loyalty_points >= $1
          RETURNING *`,
-        [newPoints, customerId, session.storeId]
+        [points, customerId, session.storeId]
       );
-
-      return normalizeCustomer(updateRes.rows[0]);
+      if (res.rows.length === 0) {
+        const cur = await client.query<{ loyalty_points: number }>(
+          `SELECT loyalty_points FROM public.customers WHERE id = $1 AND store_id = $2`,
+          [customerId, session.storeId]
+        );
+        if (cur.rows.length === 0) throw new Error("Customer not found in your store.");
+        throw new Error(`Customer only has ${cur.rows[0].loyalty_points} points available to redeem.`);
+      }
+      return normalizeCustomer(res.rows[0], true);
     });
-
     revalidatePath("/customers");
     return { success: true, data: updated };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to redeem points";
-    return { success: false, error: msg };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to redeem points" };
   }
 }

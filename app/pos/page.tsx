@@ -25,7 +25,9 @@ import {
   Smartphone,
   QrCode
 } from "lucide-react";
-import { getProducts } from "@/app/actions/products";
+import { getProducts, getProductsResult } from "@/app/actions/products";
+import { getReceiptContext } from "@/app/actions/settings";
+import { lagosToday, lagosReceiptDateTime } from "@/lib/lagos-date";
 import { checkoutPOS, type POSCartItem } from "@/app/actions/pos";
 import { getActiveShift, type LiveShiftSummary } from "@/app/actions/shifts";
 import { lookupCustomerByPhone } from "@/app/actions/customers";
@@ -46,7 +48,8 @@ import {
   getCachedProducts,
 } from "@/lib/offline/db";
 import { generateReceiptNumber } from "@/lib/receipt";
-import type { Product, CashierShift, CashDrop, Customer } from "@/types/database";
+import type { Product, CashierShift, Customer } from "@/types/database";
+import type { ReceiptContext } from "@/types/receipt";
 import type { PaymentMethod, ReceiptData } from "@/types/receipt";
 import { formatCurrency, cn } from "@/lib/utils";
 
@@ -89,24 +92,37 @@ export default function POSTerminalPage() {
   const [checkoutReceipt, setCheckoutReceipt] = useState<ReceiptData | null>(null);
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [successNotice, setSuccessNotice] = useState(false);
+  const [successNotice, setSuccessNotice] = useState("");
+  const [receiptContext, setReceiptContext] = useState<ReceiptContext | null>(null);
+  const [catalogNotice, setCatalogNotice] = useState("");
 
   useEffect(() => {
     let mounted = true;
-    getProducts()
-      .then((data) => {
-        if (mounted) {
-          setProducts(data);
-          setLoadingProducts(false);
-          // Cache in local IndexedDB for offline resilience
-          cacheProductsLocally(data);
+    getReceiptContext().then((ctx) => { if (mounted) setReceiptContext(ctx); }).catch(() => {});
+    getProductsResult()
+      .then(async (res) => {
+        if (!mounted) return;
+        if (res.success) {
+          setProducts(res.data);
+          cacheProductsLocally(res.data);
+        } else {
+          const localCached = await getCachedProducts();
+          if (localCached.length > 0) {
+            setProducts(localCached);
+            setCatalogNotice("Could not refresh inventory — showing the last saved catalog. Stock counts may be out of date.");
+          } else {
+            setCatalogNotice(res.error || "Could not load inventory.");
+          }
         }
+        setLoadingProducts(false);
       })
       .catch(async () => {
-        // Network unavailable — load from local IndexedDB cache
         const localCached = await getCachedProducts();
         if (mounted && localCached.length > 0) {
           setProducts(localCached);
+          setCatalogNotice("You appear to be offline — showing the last saved catalog. Stock counts may be out of date.");
+        } else if (mounted) {
+          setCatalogNotice("Could not load inventory and no saved catalog is available on this device.");
         }
         if (mounted) setLoadingProducts(false);
       });
@@ -156,6 +172,15 @@ export default function POSTerminalPage() {
 
   // Cart operations with available stock safeguards
   const addToCart = useCallback((product: Product) => {
+    if (!product.is_service && product.expiry_date && product.expiry_date < lagosToday()) {
+      playErrorBeep();
+      setScanNotice({
+        type: "error",
+        message: `"${product.name}" expired on ${product.expiry_date} and cannot be sold.`,
+      });
+      setTimeout(() => setScanNotice(null), 3500);
+      return;
+    }
     if (!product.is_service && product.quantity <= 0) {
       playErrorBeep();
       setScanNotice({
@@ -296,6 +321,10 @@ export default function POSTerminalPage() {
       return;
     }
 
+    if (parsedDiscount > subtotal) {
+      setErrorMessage("Discount cannot be more than the cart subtotal.");
+      return;
+    }
     if (isCreditSale && !customerName.trim()) {
       setErrorMessage("Customer name is required for credit / debt sales.");
       return;
@@ -326,6 +355,9 @@ export default function POSTerminalPage() {
     }
 
     startTransition(async () => {
+      // One receipt reference per checkout attempt: retries and the offline
+      // queue replay it, and the server dedupes on it.
+      const clientReceiptNumber = generateReceiptNumber();
       const checkoutPayload = {
         items: cart,
         paymentMethod: (isCreditSale ? "Credit" : paymentMethod) as PaymentMethod,
@@ -335,19 +367,23 @@ export default function POSTerminalPage() {
         loyaltyPointsRedeemed: redeemedPoints,
         isCreditSale,
         creditDueDate: creditDueDate || undefined,
+        clientReceiptNumber,
       };
 
-      // 1. Check if device is currently offline
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        const localReceiptNumber = generateReceiptNumber();
+      const queueOffline = async (): Promise<boolean> => {
         const now = new Date();
+        const { date, time } = lagosReceiptDateTime(now);
         const localReceipt: ReceiptData = {
-          receiptNumber: localReceiptNumber,
-          date: now.toISOString().split("T")[0],
-          time: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          storeName: "My Local Store",
-          currency: "NGN",
-          cashierName: "Cashier",
+          receiptNumber: clientReceiptNumber,
+          date,
+          time,
+          storeName: receiptContext?.storeName || "Store (offline)",
+          storeAddress: receiptContext?.address,
+          storePhone: receiptContext?.phone,
+          storeEmail: receiptContext?.email,
+          storeLogo: receiptContext?.logoUrl || "/icon-192.png",
+          currency: receiptContext?.currency || "NGN",
+          cashierName: receiptContext?.cashierName || "Cashier",
           items: cart.map((c) => ({
             name: c.name,
             quantity: c.quantity,
@@ -360,78 +396,52 @@ export default function POSTerminalPage() {
           paymentMethod: isCreditSale ? "Credit" : paymentMethod,
           customerName: customerName.trim() || undefined,
           customerPhone: customerPhone.trim() || undefined,
+          notes: "OFFLINE — queued on this device, not yet recorded. It will sync when connection returns.",
         };
-
-        await queueOfflineSale({
-          id: `offline-${Date.now()}`,
-          timestamp: now.toISOString(),
-          input: checkoutPayload,
-          receiptNumber: localReceiptNumber,
-          synced: false,
-        });
-
+        try {
+          await queueOfflineSale({
+            id: `offline-${clientReceiptNumber}`,
+            timestamp: now.toISOString(),
+            input: checkoutPayload,
+            receiptNumber: clientReceiptNumber,
+            synced: false,
+          });
+        } catch {
+          setErrorMessage("Could not save this sale on the device. Do not clear the cart — reconnect and try again.");
+          return false;
+        }
         setCheckoutReceipt(localReceipt);
         setIsReceiptOpen(true);
-        setSuccessNotice(true);
+        setSuccessNotice("Offline: sale queued on this device, not yet recorded.");
         clearCart();
+        return true;
+      };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await queueOffline();
         return;
       }
 
-      // 2. Online checkout attempt with fallback to offline queue on network drop
       try {
         const res = await checkoutPOS(checkoutPayload);
-
         if (res.success && res.receipt) {
           setCheckoutReceipt(res.receipt);
           setIsReceiptOpen(true);
-          setSuccessNotice(true);
+          setSuccessNotice(res.alreadyRecorded ? "Sale was already recorded — showing the original receipt." : "Sale recorded!");
           clearCart();
-          // Refresh product stock
-          getProducts().then((p) => {
-            setProducts(p);
-            cacheProductsLocally(p);
+          getProducts().then((prods) => {
+            setProducts(prods);
+            cacheProductsLocally(prods);
           });
-          setTimeout(() => setSuccessNotice(false), 3000);
+          setTimeout(() => setSuccessNotice(""), 4000);
         } else {
           setErrorMessage(res.error || "Failed to process sale.");
         }
       } catch {
-        // Network drop during call — save to offline queue
-        const localReceiptNumber = generateReceiptNumber();
-        const now = new Date();
-        const fallbackReceipt: ReceiptData = {
-          receiptNumber: localReceiptNumber,
-          date: now.toISOString().split("T")[0],
-          time: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-          storeName: "My Local Store",
-          currency: "NGN",
-          cashierName: "Cashier",
-          items: cart.map((c) => ({
-            name: c.name,
-            quantity: c.quantity,
-            unitPrice: c.unitPrice,
-            total: c.quantity * c.unitPrice,
-          })),
-          subtotal,
-          discount: parsedDiscount,
-          total: grandTotal,
-          paymentMethod: isCreditSale ? "Credit" : paymentMethod,
-          customerName: customerName.trim() || undefined,
-          customerPhone: customerPhone.trim() || undefined,
-        };
-
-        await queueOfflineSale({
-          id: `offline-${Date.now()}`,
-          timestamp: now.toISOString(),
-          input: checkoutPayload,
-          receiptNumber: localReceiptNumber,
-          synced: false,
-        });
-
-        setCheckoutReceipt(fallbackReceipt);
-        setIsReceiptOpen(true);
-        setSuccessNotice(true);
-        clearCart();
+        // Ambiguous network failure: queue with the same receipt reference.
+        // If the server did record it, sync returns the original receipt
+        // instead of recording the sale twice.
+        await queueOffline();
       }
     });
   };
@@ -510,7 +520,7 @@ export default function POSTerminalPage() {
           {successNotice && (
             <div className="flex items-center gap-2 rounded-xl bg-emerald-100 px-3 py-1.5 text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 animate-in fade-in">
               <Check className="h-4 w-4 text-emerald-600" />
-              <span>Sale recorded!</span>
+              <span>{successNotice}</span>
             </div>
           )}
         </div>
@@ -548,6 +558,12 @@ export default function POSTerminalPage() {
           )}
         </button>
       </div>
+
+      {catalogNotice && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          {catalogNotice}
+        </div>
+      )}
 
       {/* Main Grid: Products (Left) + Cart (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pb-8">
@@ -613,7 +629,8 @@ export default function POSTerminalPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {filteredProducts.map((p) => {
                 const inCart = cart.find((i) => i.productId === p.id);
-                const isOutOfStock = !p.is_service && p.quantity <= 0;
+                const isExpired = !p.is_service && Boolean(p.expiry_date) && p.expiry_date! < lagosToday();
+                const isOutOfStock = isExpired || (!p.is_service && p.quantity <= 0);
 
                 return (
                   <button
@@ -657,6 +674,10 @@ export default function POSTerminalPage() {
                       {p.is_service ? (
                         <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                           Service
+                        </span>
+                      ) : isExpired ? (
+                        <span className="inline-flex items-center rounded-md bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-800 dark:bg-red-950/80 dark:text-red-300">
+                          Expired {p.expiry_date}
                         </span>
                       ) : p.quantity <= 0 ? (
                         <span className="inline-flex items-center rounded-md bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-800 dark:bg-red-950/80 dark:text-red-300">
@@ -843,6 +864,7 @@ export default function POSTerminalPage() {
                   </label>
                   <input
                     type="date"
+                    min={lagosToday()}
                     value={creditDueDate}
                     onChange={(e) => setCreditDueDate(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 bg-white py-1.5 px-3 text-xs focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
@@ -895,7 +917,7 @@ export default function POSTerminalPage() {
                       VIP {customerProfile.vip_tier}
                     </span>
                     <span className="font-bold text-slate-800 dark:text-slate-200">
-                      {customerProfile.visits_count} visits &bull; {formatCurrency(customerProfile.total_spend)}
+                      {customerProfile.visits_count} visits
                     </span>
                   </div>
                   <p className="text-[10px] text-purple-700 dark:text-purple-300 font-semibold mt-0.5">
@@ -907,8 +929,8 @@ export default function POSTerminalPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      // 1 pt = ₦5 discount
-                      const maxDiscount = Math.min(grandTotal, customerProfile.loyalty_points * 5);
+                      // 1 pt = ₦5 discount, applied to the subtotal
+                      const maxDiscount = Math.min(subtotal, customerProfile.loyalty_points * 5);
                       const ptsUsed = Math.ceil(maxDiscount / 5);
                       setDiscount(maxDiscount.toString());
                       setRedeemedPoints(ptsUsed);
@@ -931,7 +953,9 @@ export default function POSTerminalPage() {
                 type="number"
                 placeholder="₦ 0.00"
                 value={discount}
-                onChange={(e) => setDiscount(e.target.value)}
+                min={0}
+                max={subtotal}
+                onChange={(e) => { setDiscount(e.target.value); setRedeemedPoints(0); }}
                 className="w-full rounded-xl border border-slate-200 bg-white py-1.5 px-3 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100"
               />
             </div>
@@ -1096,13 +1120,13 @@ export default function POSTerminalPage() {
         onSuccess={(receipt) => {
           setCheckoutReceipt(receipt);
           setIsReceiptOpen(true);
-          setSuccessNotice(true);
+          setSuccessNotice("Sale recorded!");
           clearCart();
           getProducts().then((p) => {
             setProducts(p);
             cacheProductsLocally(p);
           });
-          setTimeout(() => setSuccessNotice(false), 3000);
+          setTimeout(() => setSuccessNotice(""), 3000);
         }}
       />
     </div>

@@ -39,10 +39,11 @@ export interface StoreSubscriptionView extends SubscriptionViewData {
  * (other tenants, commissions) are superadmin-only and never appear here
  * or in tenant finance.
  */
-export async function getStoreSubscription(): Promise<StoreSubscriptionView> {
+export async function getStoreSubscription(): Promise<StoreSubscriptionView | null> {
   const session = await getSession();
   if (!session?.storeId) {
-    throw new Error("Unauthorized: Active store session required.");
+    // Platform superadmin sessions have no store; that is not an error.
+    return null;
   }
   const view = await getSubscriptionViewForStore(session.storeId);
   const subscription = view.subscription

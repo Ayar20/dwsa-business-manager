@@ -38,6 +38,7 @@ export function AppShell({
   const [subData, setSubData] = useState<SubscriptionViewData | null>(null);
 
   useEffect(() => {
+    if (userRole === "superadmin") return;
     let active = true;
     getStoreSubscription()
       .then((data) => {
@@ -47,7 +48,7 @@ export function AppShell({
     return () => {
       active = false;
     };
-  }, [pathname]);
+  }, [pathname, userRole]);
 
   const isAdminPortal = pathname.startsWith("/admin") && userRole === "superadmin";
 

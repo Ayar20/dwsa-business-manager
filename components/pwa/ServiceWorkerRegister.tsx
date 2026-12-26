@@ -2,30 +2,32 @@
 
 import { useEffect } from "react";
 
+/**
+ * No service worker is shipped with this app. Older deployments registered
+ * one, and a stale worker can keep serving old HTML/chunks after a redeploy
+ * (client-side exception / ChunkLoadError). Purge any existing registration
+ * and its caches so the browser always loads the current deployment.
+ */
 export function ServiceWorkerRegister() {
   useEffect(() => {
-    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      // Purge any stale HTML/RSC cache from previous SW versions
-      if ("caches" in window) {
-        caches.keys().then((keys) => {
-          for (const key of keys) {
-            if (key.includes("v1") || key.includes("dwsa-cache")) {
-              caches.delete(key);
-            }
-          }
-        });
-      }
-
-      window.addEventListener("load", () => {
-        navigator.serviceWorker
-          .register("/sw.js")
-          .then((reg) => {
-            reg.update();
-          })
-          .catch((err) => {
-            console.warn("[PWA] Service Worker notice:", err);
-          });
-      });
+    if (typeof window === "undefined") return;
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {});
+    }
+    if ("caches" in window) {
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.includes("dwsa") || k.includes("v1"))
+              .map((k) => caches.delete(k))
+          )
+        )
+        .catch(() => {});
     }
   }, []);
 

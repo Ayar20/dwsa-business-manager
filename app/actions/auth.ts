@@ -40,6 +40,8 @@ export interface AuthResult {
   email?: string;
   emailSent?: boolean;
   redirectTo?: string;
+  /** Seconds to wait before requesting another code (30s resend cooldown). */
+  retryAfterSeconds?: number;
 }
 
 const scryptAsync = promisify(scrypt);
@@ -75,6 +77,65 @@ function appBaseUrl(): string {
 function isMissingColumn(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return /does not exist|42703/i.test(message);
+}
+
+/**
+ * Email setup-code (OTP) standard, matching DWSA SalesHub: 6-digit code,
+ * stored only as a salted SHA-256 hash, 10-minute expiry, 5 attempts, and a
+ * 30-second cooldown between sends. Attempts/cooldown ride on the existing
+ * auth_rate_limits table, so no new migration is needed.
+ */
+const OTP_TTL_MINUTES = 10;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
+
+function newSetupCode(): string {
+  return String(randomInt(100000, 1000000));
+}
+
+/** Salted hash for storage: `salt:sha256(salt:email:code)`. Never store the code. */
+function hashSetupCode(email: string, code: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const digest = createHash("sha256")
+    .update(`${salt}:${email}:${code}`)
+    .digest("hex");
+  return `${salt}:${digest}`;
+}
+
+/** Timing-safe check; also accepts the pre-refinement unsalted hash so a
+ *  code already in an inbox keeps working until it expires. */
+function setupCodeMatches(email: string, code: string, stored: string): boolean {
+  const [salt, expected] = stored.split(":");
+  if (salt && expected) {
+    const candidate = createHash("sha256")
+      .update(`${salt}:${email}:${code}`)
+      .digest("hex");
+    const a = Buffer.from(candidate, "hex");
+    const b = Buffer.from(expected, "hex");
+    return a.length === b.length && timingSafeEqual(a, b);
+  }
+  const legacy = createHash("sha256").update(`${email}:${code}`).digest("hex");
+  const a = Buffer.from(legacy, "hex");
+  const b = Buffer.from(stored, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function otpAttemptsKey(email: string): string {
+  return rateLimitKey("verify-code-email", email);
+}
+
+function otpCooldownKey(email: string): string {
+  return rateLimitKey("resend-code-cooldown", email);
+}
+
+/** Starts the 30s resend cooldown after a code was actually sent. */
+async function startOtpCooldown(email: string): Promise<void> {
+  await recordAttempt(
+    otpCooldownKey(email),
+    1,
+    OTP_RESEND_COOLDOWN_SECONDS / 60,
+    OTP_RESEND_COOLDOWN_SECONDS / 60
+  );
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -380,7 +441,7 @@ export async function verifyTwoFactorLogin(codeInput: string): Promise<AuthResul
  * Registers a new store + owner and provisions the 7-day Starter trial.
  * Store, owner, membership and trial are inserted in ONE statement so a
  * failure cannot leave a half-registered store. The owner must confirm the
- * emailed 6-digit code (24-hour expiry) before signing in.
+ * emailed 6-digit code (10-minute expiry) before signing in.
  */
 export async function registerStore(formData: FormData): Promise<AuthResult> {
   const storeName = (formData.get("storeName") as string)?.trim() || "";
@@ -456,10 +517,8 @@ export async function registerStore(formData: FormData): Promise<AuthResult> {
       }
     }
 
-    const verificationCode = String(randomInt(100000, 1000000));
-    const hashedVerifyToken = createHash("sha256")
-      .update(`${email}:${verificationCode}`)
-      .digest("hex");
+    const verificationCode = newSetupCode();
+    const hashedVerifyToken = hashSetupCode(email, verificationCode);
 
     const insertAll = async (withExpiry: boolean) =>
       withExpiry
@@ -480,7 +539,7 @@ export async function registerStore(formData: FormData): Promise<AuthResult> {
                 email_verified, email_verification_token, email_verification_expires
               )
               SELECT id, ${email}, ${passwordHash}, ${fullName}, 'owner',
-                     FALSE, ${hashedVerifyToken}, NOW() + INTERVAL '24 hours'
+                     FALSE, ${hashedVerifyToken}, NOW() + (${OTP_TTL_MINUTES} * INTERVAL '1 minute')
               FROM new_store
               RETURNING id, store_id
             ), membership AS (
@@ -556,11 +615,18 @@ export async function registerStore(formData: FormData): Promise<AuthResult> {
       return { success: false, error: "Email delivery error" };
     });
 
+    if (mailRes.success) {
+      // A code is in the inbox: resends wait out the 30s cooldown. If the
+      // send failed, no cooldown — the owner can retry immediately.
+      await startOtpCooldown(email);
+    }
+
     return {
       success: true,
       requiresVerification: true,
       email,
       emailSent: mailRes.success,
+      retryAfterSeconds: mailRes.success ? OTP_RESEND_COOLDOWN_SECONDS : 0,
       error: mailRes.success
         ? undefined
         : "Your store was created, but we could not send the verification email. Use “Resend code” below, or contact DWSA support if it keeps failing.",
@@ -763,7 +829,11 @@ export async function verifyEmailToken(
   }
 }
 
-/** Verifies the 6-digit setup code (24h expiry) and signs the owner in. */
+/**
+ * Verifies the 6-digit setup code (10-minute expiry, 5 attempts) and signs
+ * the owner in. The fifth wrong attempt expires the code, so even the right
+ * code stops working until a fresh one is requested.
+ */
 export async function verifySetupCode(
   emailInput: string,
   codeInput: string
@@ -774,16 +844,83 @@ export async function verifySetupCode(
     return { success: false, error: "Please enter the 6-digit verification code." };
   }
 
-  const clientIp = await getClientIp();
-  const limitKey = rateLimitKey("verify-code", clientIp, email);
-  const limit = await checkRateLimit(limitKey, 6, 15, 15);
+  const limitKey = otpAttemptsKey(email);
+  const limit = await checkRateLimit(limitKey, OTP_MAX_ATTEMPTS, OTP_TTL_MINUTES, OTP_TTL_MINUTES);
   if (!limit.allowed) {
-    return { success: false, error: "Too many verification attempts. Please wait 15 minutes." };
+    return {
+      success: false,
+      error: "Too many incorrect codes. Please request a new code and try again.",
+    };
   }
 
   try {
-    const hashed = createHash("sha256").update(`${email}:${code}`).digest("hex");
-    // Atomic consume; expiry enforced when migration 22 column exists.
+    // Load the pending code first so errors can be honest: expired is
+    // different from wrong, and already-verified is different from both.
+    let pending: Record<string, unknown> | undefined;
+    try {
+      const rows = await sql`
+        SELECT id, email_verified, email_verification_token,
+               email_verification_expires
+        FROM public.users
+        WHERE LOWER(email) = ${email}
+        LIMIT 1
+      `;
+      pending = rows[0] as Record<string, unknown> | undefined;
+    } catch (err) {
+      if (!isMissingColumn(err)) throw err;
+      const rows = await sql`
+        SELECT id, email_verified, email_verification_token
+        FROM public.users
+        WHERE LOWER(email) = ${email}
+        LIMIT 1
+      `;
+      pending = rows[0] as Record<string, unknown> | undefined;
+    }
+
+    if (!pending || pending.email_verified || !pending.email_verification_token) {
+      return {
+        success: false,
+        error: "There is no pending verification code for this email. Try signing in, or register your store to get a code.",
+      };
+    }
+
+    const expiresAt = pending.email_verification_expires
+      ? new Date(pending.email_verification_expires as string).getTime()
+      : null;
+    if (expiresAt !== null && expiresAt <= Date.now()) {
+      return {
+        success: false,
+        error: "This code has expired. Request a new code and try again.",
+      };
+    }
+
+    if (!setupCodeMatches(email, code, String(pending.email_verification_token))) {
+      await recordFailedAttempt(limitKey, OTP_MAX_ATTEMPTS, OTP_TTL_MINUTES, OTP_TTL_MINUTES);
+      const attemptsLeft = Math.max(0, limit.remaining - 1);
+      if (attemptsLeft === 0) {
+        // Fifth wrong attempt: expire the code (token kept, so the account
+        // stays blocked from sign-in until a fresh code is verified).
+        try {
+          await sql`
+            UPDATE public.users
+            SET email_verification_expires = NOW(), updated_at = NOW()
+            WHERE id = ${String(pending.id)}::UUID
+          `;
+        } catch (err) {
+          if (!isMissingColumn(err)) throw err;
+        }
+        return {
+          success: false,
+          error: "Too many incorrect codes. This code is no longer valid — request a new code and try again.",
+        };
+      }
+      return {
+        success: false,
+        error: `Incorrect code. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left before this code stops working.`,
+      };
+    }
+
+    // Correct code: consume it atomically (guards a double-submit race).
     const consume = async (withExpiry: boolean) =>
       withExpiry
         ? sql`
@@ -792,8 +929,8 @@ export async function verifySetupCode(
                 email_verification_token = NULL,
                 email_verification_expires = NULL,
                 updated_at = NOW()
-            WHERE LOWER(u.email) = ${email}
-              AND u.email_verification_token = ${hashed}
+            WHERE u.id = ${String(pending.id)}::UUID
+              AND u.email_verification_token = ${String(pending.email_verification_token)}
               AND (u.email_verification_expires IS NULL OR u.email_verification_expires > NOW())
             RETURNING u.id
           `
@@ -802,8 +939,8 @@ export async function verifySetupCode(
             SET email_verified = TRUE,
                 email_verification_token = NULL,
                 updated_at = NOW()
-            WHERE LOWER(u.email) = ${email}
-              AND u.email_verification_token = ${hashed}
+            WHERE u.id = ${String(pending.id)}::UUID
+              AND u.email_verification_token = ${String(pending.email_verification_token)}
             RETURNING u.id
           `;
     let updated;
@@ -814,46 +951,65 @@ export async function verifySetupCode(
       updated = await consume(false);
     }
     if (updated.length === 0) {
-      await recordFailedAttempt(limitKey, 6, 15, 15);
       return {
         success: false,
-        error: "Invalid or expired verification code. Request a new code and try again.",
+        error: "This code has expired or was already used. Request a new code and try again.",
       };
     }
 
     const u = await fetchUserWithStore(email);
     if (!u) return { success: false, error: "Account not found. Please sign in." };
     await resetRateLimit(limitKey);
+    await resetRateLimit(otpCooldownKey(email));
     await setSession(buildSession(u));
     return { success: true, redirectTo: "/" };
   } catch (err) {
     console.error("[verifySetupCode] Error:", err);
-    return { success: false, error: "Unable to verify code right now." };
+    return { success: false, error: "Unable to verify code right now. Please try again." };
   }
 }
 
 /**
- * Resends a fresh setup code. Generic response: does not reveal whether
- * the email exists or is already verified.
+ * Resends a fresh setup code: 30-second cooldown between sends, 10-minute
+ * expiry, fresh 5 attempts. If a code is pending but the email fails, that
+ * failure is reported honestly instead of faking success; the response only
+ * stays generic when there is no pending code, so it does not reveal
+ * whether an email is registered.
  */
 export async function resendSetupCode(emailInput: string): Promise<AuthResult> {
   const email = (emailInput || "").trim().toLowerCase();
   if (!email || !EMAIL_RE.test(email)) {
     return { success: false, error: "Enter a valid email address." };
   }
+
+  const cooldown = await checkRateLimit(
+    otpCooldownKey(email),
+    1,
+    OTP_RESEND_COOLDOWN_SECONDS / 60,
+    OTP_RESEND_COOLDOWN_SECONDS / 60
+  );
+  if (!cooldown.allowed) {
+    const wait = cooldown.retryAfterSeconds ?? OTP_RESEND_COOLDOWN_SECONDS;
+    return {
+      success: false,
+      error: `Please wait ${wait}s before requesting another code.`,
+      retryAfterSeconds: wait,
+    };
+  }
+
   const clientIp = await getClientIp();
   const ipKey = rateLimitKey("resend-code", clientIp);
   const emailKey = rateLimitKey("resend-code-email", email);
   const [ipLimit, emailLimit] = await Promise.all([
-    checkRateLimit(ipKey, 5, 15, 15),
-    checkRateLimit(emailKey, 3, 15, 15),
+    checkRateLimit(ipKey, 10, 15, 15),
+    checkRateLimit(emailKey, 5, 15, 15),
   ]);
   if (!ipLimit.allowed || !emailLimit.allowed) {
-    return { success: false, error: "Please wait a few minutes before requesting another code." };
+    return { success: false, error: "Too many code requests. Please wait a few minutes and try again." };
   }
   await Promise.all([
-    recordAttempt(ipKey, 5, 15, 15),
-    recordAttempt(emailKey, 3, 15, 15),
+    recordAttempt(ipKey, 10, 15, 15),
+    recordAttempt(emailKey, 5, 15, 15),
   ]);
 
   try {
@@ -867,20 +1023,22 @@ export async function resendSetupCode(emailInput: string): Promise<AuthResult> {
     `;
     const u = users[0] as Record<string, unknown> | undefined;
     if (u && !u.email_verified && u.email_verification_token) {
-      const verificationCode = String(randomInt(100000, 1000000));
-      const hashed = createHash("sha256").update(`${email}:${verificationCode}`).digest("hex");
+      const verificationCode = newSetupCode();
+      const hashed = hashSetupCode(email, verificationCode);
       try {
         await sql`
           UPDATE public.users
           SET email_verification_token = ${hashed},
-              email_verification_expires = NOW() + INTERVAL '24 hours'
+              email_verification_expires = NOW() + (${OTP_TTL_MINUTES} * INTERVAL '1 minute'),
+              updated_at = NOW()
           WHERE id = ${String(u.id)}::UUID
         `;
       } catch (err) {
         if (!isMissingColumn(err)) throw err;
         await sql`
           UPDATE public.users
-          SET email_verification_token = ${hashed}
+          SET email_verification_token = ${hashed},
+              updated_at = NOW()
           WHERE id = ${String(u.id)}::UUID
         `;
       }
@@ -893,14 +1051,37 @@ export async function resendSetupCode(emailInput: string): Promise<AuthResult> {
       );
       if (!mailRes.success) {
         console.error("[resendSetupCode] Email failed:", mailRes.error);
+        return {
+          success: false,
+          email,
+          emailSent: false,
+          error: "We could not send the verification email just now. Please try again in a moment, or contact DWSA support if it keeps failing.",
+        };
       }
+      // Fresh code, fresh attempts, and the next resend waits 30 seconds.
+      await resetRateLimit(otpAttemptsKey(email));
+      await startOtpCooldown(email);
+      return {
+        success: true,
+        email,
+        emailSent: true,
+        retryAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      };
     }
   } catch (err) {
     console.error("[resendSetupCode] Error:", err);
+    return {
+      success: false,
+      email,
+      error: "Unable to resend the code right now. Please try again.",
+    };
   }
+  // No pending code for this email: stay generic (no account enumeration),
+  // but still start the cooldown so this cannot be used to probe quickly.
+  await startOtpCooldown(email);
   return {
     success: true,
     email,
-    error: undefined,
+    retryAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
   };
 }

@@ -1,7 +1,39 @@
 /**
  * Transactional Email Utility via Resend API
  * Used for Admin Password Reset & Store Setup Confirmation Emails.
+ *
+ * Sender rules (same standard as DWSA SalesHub): dwsaltd.xyz is the
+ * Resend-verified domain, so mail goes out from businessmanager@dwsaltd.xyz
+ * with replies to ayar.japheth@dwsaltd.xyz. There is NO silent fallback to
+ * Resend's onboarding@resend.dev test sender (it can only mail the account
+ * owner): if Resend rejects the send, the caller gets an honest failure.
  */
+
+/** Verified-domain sender. No mailbox is needed at this address to send. */
+export const DEFAULT_FROM_EMAIL =
+  "DWSA Business Manager <businessmanager@dwsaltd.xyz>";
+/** Real, monitored inbox that replies land in. */
+export const REPLY_TO_EMAIL = "ayar.japheth@dwsaltd.xyz";
+
+/**
+ * Resolves the From address. A configured RESEND_FROM_EMAIL is honoured only
+ * when it is on the verified dwsaltd.xyz domain; anything else (unset, the
+ * onboarding@resend.dev test sender, or an unverified domain such as
+ * dwsabizmanager.xyz) falls back to the verified default above — never to
+ * the test sender.
+ */
+export function resolveFromEmail(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const configured = env.RESEND_FROM_EMAIL?.trim();
+  if (configured && /@dwsaltd\.xyz>?$/i.test(configured)) return configured;
+  if (configured) {
+    console.warn(
+      "[Email] RESEND_FROM_EMAIL is not on the verified dwsaltd.xyz domain; using the verified default sender instead."
+    );
+  }
+  return DEFAULT_FROM_EMAIL;
+}
 
 /** Escapes user-controlled text before interpolating into email HTML. */
 function escapeHtml(value: string): string {
@@ -17,69 +49,50 @@ interface SendEmailOptions {
   to: string;
   subject: string;
   html: string;
+  text?: string;
 }
 
 export async function sendEmail(
   options: SendEmailOptions
 ): Promise<{ success: boolean; error?: string }> {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = process.env.RESEND_API_KEY?.trim() || process.env.RESEND_KEY?.trim();
   if (!apiKey) {
     console.warn("[Email] RESEND_API_KEY is not configured.");
     return { success: false, error: "Email service is not configured on the server." };
   }
 
-  const defaultFrom =
-    process.env.RESEND_FROM_EMAIL ||
-    "DWSA Business Manager <noreply@dwsabizmanager.xyz>";
-
-  const attemptSend = async (fromAddress: string) => {
+  try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
+        "User-Agent": "dwsa-business-manager/1.0",
       },
+      signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
-        from: fromAddress,
+        from: resolveFromEmail(),
+        reply_to: REPLY_TO_EMAIL,
         to: [options.to],
         subject: options.subject,
         html: options.html,
+        ...(options.text ? { text: options.text } : {}),
       }),
     });
 
-    if (res.ok) return { ok: true as const, status: res.status, message: "" };
-    const errText = await res.text();
-    let message = errText;
-    try {
-      const parsed = JSON.parse(errText) as { message?: string };
-      if (parsed.message) message = parsed.message;
-    } catch {
-      // keep raw text
-    }
-    return { ok: false as const, status: res.status, message };
-  };
-
-  try {
-    let result = await attemptSend(defaultFrom);
-
-    // If custom domain isn't verified in Resend yet, retry with Resend's onboarding sender
-    if (
-      !result.ok &&
-      !process.env.RESEND_FROM_EMAIL &&
-      (result.status === 403 || result.message.toLowerCase().includes("domain is not verified"))
-    ) {
-      const fallbackResult = await attemptSend("DWSA Business Manager <onboarding@resend.dev>");
-      if (fallbackResult.ok) {
-        return { success: true };
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      let message = errText;
+      try {
+        const parsed = JSON.parse(errText) as { message?: string };
+        if (parsed.message) message = parsed.message;
+      } catch {
+        // keep raw text
       }
-      result = fallbackResult;
-    }
-
-    if (!result.ok) {
-      console.error("[Email] Resend API error:", result.status, result.message);
+      console.error("[Email] Resend API error:", res.status, message);
       return {
         success: false,
-        error: result.message || "Failed to dispatch email via Resend.",
+        error: message || "Failed to dispatch email via Resend.",
       };
     }
 
@@ -123,6 +136,7 @@ export async function sendAdminPasswordResetEmail(
     to,
     subject: "Reset Your DWSA Admin Password",
     html,
+    text: `Hello ${fullName}, we received a request to reset the Admin/Owner password for your DWSA Business Manager account. Reset it here: ${resetUrl} (link expires soon and can be used once). If you did not expect this email, you can safely ignore it.`,
   });
 }
 
@@ -141,7 +155,7 @@ export async function sendStoreSetupConfirmationEmail(
       </div>
       <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <p style="margin-top: 0;">Hello <strong>${escapeHtml(fullName)}</strong>,</p>
-        <p>Thank you for registering <strong>${escapeHtml(storeName)}</strong> on DWSA Business Manager! Enter this 6-digit verification code to confirm your setup and activate your <strong>7-day free trial</strong>. The code expires in 24 hours:</p>
+        <p>Thank you for registering <strong>${escapeHtml(storeName)}</strong> on DWSA Business Manager! Enter this 6-digit verification code to confirm your setup and activate your <strong>7-day free trial</strong>. The code expires in 10 minutes:</p>
         ${
           verificationCode
             ? `<div style="margin: 20px 0; padding: 18px; text-align: center; background: #f8fafc; border: 2px dashed #10b981; border-radius: 12px;">
@@ -154,6 +168,7 @@ export async function sendStoreSetupConfirmationEmail(
                  </a>
                </p>`
         }
+        <p style="font-size: 12px; color: #64748b;">Never share this code with anyone — DWSA staff will never ask for it. If you did not register a store, you can ignore this email.</p>
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; font-size: 12px; color: #475569;">
           <strong>Quick Next Steps:</strong>
           <ul style="margin: 6px 0 0; padding-left: 18px;">
@@ -173,5 +188,8 @@ export async function sendStoreSetupConfirmationEmail(
       ? "Your DWSA Business Manager verification code"
       : "Confirm your DWSA Business Manager store setup",
     html,
+    text: verificationCode
+      ? `Hello ${fullName}, thank you for registering ${storeName} on DWSA Business Manager. Your 6-digit verification code is ${verificationCode}. It expires in 10 minutes. Never share this code with anyone — DWSA staff will never ask for it.`
+      : `Hello ${fullName}, thank you for registering ${storeName} on DWSA Business Manager. Confirm your email address here: ${verifyUrl}`,
   });
 }

@@ -17,10 +17,9 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  /* Arial trial for Business Manager headings and body text.
-     Monospace stays as-is for codes, barcodes and tabular figures. */
+  /* Arial everywhere in Business Manager, including mono utilities. */
   --font-sans: Arial, Helvetica, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --font-mono: Arial, Helvetica, sans-serif;
 }
 
 body {
@@ -131,8 +130,7 @@ body {
     padding: 4mm !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
-    /* Receipts print in Arial too; any font-mono elements inside
-       (codes/figures) keep monospace via their utility class. */
+    /* Receipts print in Arial too, including codes/figures. */
     font-family: Arial, Helvetica, sans-serif;
   }
 
@@ -162,4 +160,11 @@ body {
     background: #ffffff !important;
     color: #000000 !important;
   }
+}
+
+
+/* Arial everywhere (headings, body, mono/display utilities, form controls,
+   inline-styled text and print) */
+*, *::before, *::after {
+  font-family: Arial, Helvetica, sans-serif !important;
 }

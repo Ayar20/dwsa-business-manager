@@ -51,6 +51,7 @@ export default function RegisterPage() {
   const [verifyStepEmail, setVerifyStepEmail] = useState<string | null>(null);
   const [verificationCode, setVerificationCode] = useState("");
   const [resendMessage, setResendMessage] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [payoutStep, setPayoutStep] = useState(false);
   const [banks, setBanks] = useState<NigerianBank[]>(POPULAR_BANKS);
   const [bankCode, setBankCode] = useState("");
@@ -67,6 +68,16 @@ export default function RegisterPage() {
       })
       .catch(() => {});
   }, []);
+
+  // 30-second resend cooldown countdown (server enforces it too).
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = setInterval(
+      () => setResendCooldown((c) => (c > 0 ? c - 1 : 0)),
+      1000
+    );
+    return () => clearInterval(t);
+  }, [resendCooldown]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -130,6 +141,7 @@ export default function RegisterPage() {
       const res = await registerStore(formData);
       if (res.success && res.requiresVerification && res.email) {
         setVerifyStepEmail(res.email);
+        setResendCooldown(res.retryAfterSeconds ?? 0);
         if (!res.emailSent && res.error) {
           setError(res.error);
         }
@@ -210,8 +222,10 @@ export default function RegisterPage() {
     setResendMessage("");
     startTransition(async () => {
       const res = await resendSetupCode(verifyStepEmail);
+      if (res.retryAfterSeconds) setResendCooldown(res.retryAfterSeconds);
       if (res.success) {
-        setResendMessage("If that email has a pending store setup, a new 6-digit code has been sent. It expires in 24 hours.");
+        setVerificationCode("");
+        setResendMessage("A new 6-digit code has been sent. It expires in 10 minutes — check your inbox and spam folder.");
       } else {
         setError(res.error || "Failed to resend code.");
       }
@@ -384,7 +398,7 @@ export default function RegisterPage() {
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                   Enter the setup confirmation code sent to{" "}
                   <strong className="text-slate-900 dark:text-slate-200">{verifyStepEmail}</strong>.
-                  Codes expire after 24 hours — resend if yours has expired.
+                  Codes expire after 10 minutes — resend if yours has expired.
                 </p>
               </div>
 
@@ -418,11 +432,13 @@ export default function RegisterPage() {
 
               <button
                 type="button"
-                disabled={isPending}
+                disabled={isPending || resendCooldown > 0}
                 onClick={handleResendCode}
-                className="text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                className="text-xs font-semibold text-emerald-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline dark:text-emerald-400"
               >
-                Didn&apos;t receive the code? Resend Email
+                {resendCooldown > 0
+                  ? `Didn't receive the code? Resend in ${resendCooldown}s`
+                  : "Didn't receive the code? Resend Email"}
               </button>
             </form>
           ) : (

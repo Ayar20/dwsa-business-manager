@@ -1,10 +1,21 @@
 import type { Metadata, Viewport } from "next";
+import { Inter } from "next/font/google";
 import { headers } from "next/headers";
 import "./globals.css";
 import { AppShell } from "@/components/layout/AppShell";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
 import { ThemeProvider, ThemeScript } from "@/components/theme/ThemeProvider";
 import { getSession } from "@/lib/auth/session";
+
+// DWSA standard typeface: Inter for headings and body text.
+// Self-hosted by Next.js at build time (no runtime Google Fonts request);
+// globals.css falls back to system-ui if the webfont is unavailable.
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800", "900"],
+  variable: "--font-inter",
+  display: "swap",
+});
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://www.dwsabizmanager.xyz"),
@@ -135,7 +146,7 @@ export default async function RootLayout({
   const nonce = headerList.get("x-nonce") || undefined;
 
   return (
-    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} h-full antialiased`} suppressHydrationWarning>
       <head>
         <ThemeScript nonce={nonce} />
         <script

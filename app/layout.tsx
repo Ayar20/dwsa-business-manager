@@ -6,6 +6,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { ServiceWorkerRegister } from "@/components/pwa/ServiceWorkerRegister";
 import { ThemeProvider, ThemeScript } from "@/components/theme/ThemeProvider";
 import { getSession } from "@/lib/auth/session";
+import DwsaAssistWidget from "@/components/support/DwsaAssistWidget";
 
 // DWSA standard typeface: Inter for headings and body text.
 // Self-hosted by Next.js at build time (no runtime Google Fonts request);
@@ -173,6 +174,7 @@ export default async function RootLayout({
           ) : (
             <main className="flex-1 flex flex-col">{children}</main>
           )}
+        <DwsaAssistWidget />
         </ThemeProvider>
       </body>
     </html>

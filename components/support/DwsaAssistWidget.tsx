@@ -8,10 +8,8 @@ export default function DwsaAssistWidget(){
  if(!enabled||!agentId) return null;
  return <>
   <style>{`
-   elevenlabs-convai{position:fixed;right:20px;bottom:20px;z-index:40;--elevenlabs-convai-widget-width:min(400px,calc(100vw - 24px));--elevenlabs-convai-widget-height:min(600px,calc(100dvh - 96px));}
-   @media (max-width:767px){
-    elevenlabs-convai{right:12px;bottom:calc(4.75rem + env(safe-area-inset-bottom,0px));--elevenlabs-convai-widget-width:min(360px,calc(100vw - 24px));--elevenlabs-convai-widget-height:min(520px,calc(100dvh - 160px));}
-   }
+   elevenlabs-convai{position:fixed;right:12px;bottom:12px;z-index:40;--elevenlabs-convai-widget-width:min(380px,calc(100vw - 24px));--elevenlabs-convai-widget-height:min(560px,calc(100dvh - 96px));}
+   @media (max-width:767px){elevenlabs-convai{right:6px;bottom:calc(4.25rem + env(safe-area-inset-bottom,0px));transform:scale(.78);transform-origin:bottom right;--elevenlabs-convai-widget-width:min(320px,calc(100vw - 16px));--elevenlabs-convai-widget-height:min(460px,calc(100dvh - 160px));}}
    @media print{elevenlabs-convai{display:none!important;}}
   `}</style>
   {createElement("elevenlabs-convai", {

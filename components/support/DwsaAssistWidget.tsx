@@ -14,8 +14,8 @@ export default function DwsaAssistWidget(){
   `}</style>
   {createElement("elevenlabs-convai", {
    "agent-id": agentId,
-   variant: "compact",
-   "start-collapsed": "mobile",
+   variant: "tiny",
+   "start-collapsed": "always",
    dismissible: "true",
    "mobile-fullscreen": "false",
    "show-resize-button": "true",

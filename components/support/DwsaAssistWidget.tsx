@@ -6,5 +6,21 @@ export default function DwsaAssistWidget(){
  useEffect(()=>{ if(!enabled||!agentId) return; if(document.querySelector('script[data-dwsa-assist]')) return;
   const s=document.createElement("script"); s.src="https://unpkg.com/@elevenlabs/convai-widget-embed"; s.async=true; s.dataset.dwsaAssist="1"; document.body.appendChild(s); },[enabled,agentId]);
  if(!enabled||!agentId) return null;
- return createElement("elevenlabs-convai", {"agent-id": agentId});
+ return <>
+  <style>{`
+   elevenlabs-convai{position:fixed;right:20px;bottom:20px;z-index:40;--elevenlabs-convai-widget-width:min(400px,calc(100vw - 24px));--elevenlabs-convai-widget-height:min(600px,calc(100dvh - 96px));}
+   @media (max-width:767px){
+    elevenlabs-convai{right:12px;bottom:calc(4.75rem + env(safe-area-inset-bottom,0px));--elevenlabs-convai-widget-width:min(360px,calc(100vw - 24px));--elevenlabs-convai-widget-height:min(520px,calc(100dvh - 160px));}
+   }
+   @media print{elevenlabs-convai{display:none!important;}}
+  `}</style>
+  {createElement("elevenlabs-convai", {
+   "agent-id": agentId,
+   variant: "compact",
+   "start-collapsed": "mobile",
+   dismissible: "true",
+   "mobile-fullscreen": "false",
+   "show-resize-button": "true",
+  })}
+ </>;
 }

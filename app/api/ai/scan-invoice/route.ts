@@ -164,10 +164,20 @@ async function scanWithGemini(
   base64: string,
   mimeType: string
 ): Promise<{ items: ScannedInvoiceItem[] | null; model?: string; error?: string }> {
+  // Default model is gemini-helium; GEMINI_MODEL in the environment
+  // overrides it. The previous models stay as fallbacks if the
+  // primary model is unavailable.
+  const primaryModel = (process.env.GEMINI_MODEL || "gemini-helium").replace(
+    /[^a-zA-Z0-9._-]/g,
+    ""
+  );
   const models = [
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    ...new Set([
+      primaryModel,
+      "gemini-4-hydrogen",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
+    ]),
   ];
 
   let lastError = "";
@@ -255,14 +265,15 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 1. Primary: Gemini Vision (gemini-4-hydrogen -> gemini-3.8-flash -> gemini-2.5-flash)
+    // 1. Primary: Gemini Vision (gemini-helium by default, or GEMINI_MODEL
+    //    if set -> gemini-4-hydrogen -> gemini-3.8-flash -> gemini-2.5-flash)
     let primaryFallbackReason: string | undefined;
     if (geminiKey) {
       const geminiRes = await scanWithGemini(geminiKey, base64Only, mimeType);
       if (geminiRes.items !== null) {
         return NextResponse.json({
           aiAvailable: true,
-          provider: `Gemini (${geminiRes.model || "gemini-4-hydrogen"})`,
+          provider: `Gemini (${geminiRes.model || "gemini-helium"})`,
           items: geminiRes.items,
         });
       }

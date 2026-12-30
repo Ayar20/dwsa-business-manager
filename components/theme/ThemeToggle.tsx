@@ -113,3 +113,70 @@ export function ThemeSelector() {
     </div>
   );
 }
+
+/**
+ * Compact segmented theme selector for the login top bar (SalesHub style):
+ * dark / light / system, using the same ThemeProvider state and storage key.
+ * The existing ThemeToggle and ThemeSelector above are unchanged.
+ */
+export function CompactThemeToggle() {
+  const { theme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const options = [
+    { value: "dark" as const, label: "Dark", icon: Moon },
+    { value: "light" as const, label: "Light", icon: Sun },
+    { value: "system" as const, label: "System", icon: Laptop },
+  ];
+
+  if (!mounted) {
+    // Same dimensions as the mounted control to avoid layout shift.
+    return (
+      <div
+        className="inline-flex h-10 items-center gap-0.5 rounded-[10px] border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900"
+        aria-hidden="true"
+      >
+        {options.map((opt) => (
+          <span key={opt.value} className="inline-flex h-9 w-9 items-center justify-center">
+            <span className="h-4 w-4 animate-pulse rounded-full bg-slate-300 dark:bg-slate-700" />
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label="Theme selector"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-[10px] border border-slate-300 bg-slate-100 p-0.5 dark:border-slate-700 dark:bg-slate-900"
+    >
+      {options.map((opt) => {
+        const Icon = opt.icon;
+        const isSelected = theme === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => setTheme(opt.value)}
+            aria-pressed={isSelected}
+            aria-label={`${opt.label} theme`}
+            title={`${opt.label} theme`}
+            className={cn(
+              "inline-flex h-9 w-9 items-center justify-center rounded-lg transition-colors",
+              isSelected
+                ? "bg-[#15803D] text-white"
+                : "text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+            )}
+          >
+            <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}

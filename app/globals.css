@@ -168,3 +168,83 @@ body {
 *, *::before, *::after {
   font-family: Arial, Helvetica, sans-serif !important;
 }
+
+/* ==============================================================================
+   Login (SalesHub style, adapted to Business Manager light/dark themes)
+   Arial is inherited from the global rule above; no font is declared here.
+   ============================================================================== */
+.bm-auth-shell{
+  --bm-auth-text:#0B1510; --bm-auth-muted:#46564C; --bm-auth-faint:#64766A;
+  --bm-auth-card:#FFFFFF; --bm-auth-card-border:#DCE6DE;
+  --bm-auth-input-bg:#F8FAF9; --bm-auth-input-border:#C4D2C8; --bm-auth-input-text:#0B1510;
+  --bm-auth-accent:#15803D; --bm-auth-topbar:rgba(255,255,255,.82); --bm-auth-topbar-border:#E1EAE3;
+  --bm-auth-shadow:0 24px 55px -24px rgba(6,59,30,.28),0 2px 8px rgba(6,59,30,.06);
+  min-height:100dvh;display:flex;flex-direction:column;color:var(--bm-auth-text);
+  background:
+    radial-gradient(720px 420px at 10% -10%,rgba(34,197,94,.14),transparent 62%),
+    radial-gradient(620px 400px at 98% 0%,rgba(21,128,61,.10),transparent 60%),
+    linear-gradient(180deg,#F4FAF6,#EAF3EC);
+}
+.dark .bm-auth-shell{
+  --bm-auth-text:#F9FAFB; --bm-auth-muted:#A9B8AE; --bm-auth-faint:#8A9A90;
+  --bm-auth-card:rgba(17,23,19,.88); --bm-auth-card-border:rgba(148,190,164,.18);
+  --bm-auth-input-bg:#151D18; --bm-auth-input-border:#314139; --bm-auth-input-text:#F9FAFB;
+  --bm-auth-accent:#4ADE80; --bm-auth-topbar:rgba(5,10,7,.72); --bm-auth-topbar-border:rgba(148,190,164,.14);
+  --bm-auth-shadow:0 24px 60px -18px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.02) inset;
+  background:
+    radial-gradient(720px 420px at 12% -8%,rgba(34,197,94,.20),transparent 62%),
+    radial-gradient(640px 420px at 96% 6%,rgba(21,128,61,.16),transparent 60%),
+    linear-gradient(180deg,#07120B,#050A07);
+}
+.bm-auth-topbar{position:sticky;top:0;z-index:30;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  background:var(--bm-auth-topbar);border-bottom:1px solid var(--bm-auth-topbar-border)}
+.bm-auth-brand-name{color:var(--bm-auth-text)}
+.bm-auth-brand-sub{color:var(--bm-auth-faint)}
+.bm-auth-navlink{color:var(--bm-auth-muted);transition:color .15s ease,background .15s ease}
+.bm-auth-navlink:hover{color:var(--bm-auth-text);background:rgba(127,160,140,.12)}
+.bm-auth-card{background:var(--bm-auth-card);border:1px solid var(--bm-auth-card-border);box-shadow:var(--bm-auth-shadow);
+  border-radius:20px;backdrop-filter:blur(10px)}
+.bm-auth-hero{position:relative;overflow:hidden;border-radius:20px;color:#fff;border:1px solid rgba(134,239,172,.22);
+  background:radial-gradient(520px 340px at 88% -10%,rgba(74,222,128,.34),transparent 62%),
+             radial-gradient(420px 320px at -10% 110%,rgba(34,197,94,.22),transparent 60%),
+             linear-gradient(150deg,#0A3D21 0%,#062B17 52%,#04180D 100%);
+  box-shadow:0 24px 55px -24px rgba(4,32,17,.65)}
+.bm-auth-hero-muted{color:#C9E9D4}
+.bm-auth-trust-chip{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14)}
+.bm-auth-label{display:block;font-size:13px;font-weight:600;color:var(--bm-auth-text);margin-bottom:7px;letter-spacing:.01em}
+.bm-auth-input{width:100%;min-height:52px;padding:13px 16px;font-size:16px;line-height:1.35;border-radius:12px;
+  background:var(--bm-auth-input-bg);border:1.5px solid var(--bm-auth-input-border);color:var(--bm-auth-input-text);
+  outline:none;transition:border-color .15s ease,box-shadow .15s ease,background .15s ease}
+.bm-auth-input::placeholder{color:var(--bm-auth-faint)}
+.bm-auth-input:hover{border-color:#3F7A57}
+.bm-auth-input:focus{border-color:#22C55E;box-shadow:0 0 0 4px rgba(34,197,94,.22)}
+.bm-auth-input[aria-invalid="true"]{border-color:#DC2626;box-shadow:0 0 0 4px rgba(220,38,38,.16)}
+.bm-auth-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:44px;height:44px;
+  display:inline-flex;align-items:center;justify-content:center;border-radius:10px;color:var(--bm-auth-muted);
+  transition:color .15s ease,background .15s ease}
+.bm-auth-eye:hover{color:var(--bm-auth-text);background:rgba(127,160,140,.14)}
+.bm-auth-cta{width:100%;min-height:54px;padding:14px 20px;border-radius:12px;font-size:16px;font-weight:700;color:#fff;
+  background:linear-gradient(180deg,#1B9A4B,#15803D);box-shadow:0 12px 24px -10px rgba(21,128,61,.65),0 1px 0 rgba(255,255,255,.18) inset;
+  display:inline-flex;align-items:center;justify-content:center;gap:10px;
+  transition:transform .12s ease,box-shadow .15s ease,background .15s ease,opacity .15s ease}
+.bm-auth-cta:hover:not(:disabled){background:linear-gradient(180deg,#22A854,#166534);box-shadow:0 16px 28px -10px rgba(21,128,61,.7)}
+.bm-auth-cta:active:not(:disabled){transform:translateY(1px)}
+.bm-auth-cta:disabled{opacity:.55;cursor:not-allowed;box-shadow:none}
+.bm-auth-link{color:var(--bm-auth-accent);font-weight:600}
+.bm-auth-link:hover{text-decoration:underline;text-underline-offset:3px}
+.bm-auth-muted{color:var(--bm-auth-muted)} .bm-auth-faint{color:var(--bm-auth-faint)}
+.bm-auth-alert-error{border:1px solid rgba(220,38,38,.45);background:rgba(220,38,38,.10);color:#B91C1C;border-radius:12px}
+.dark .bm-auth-alert-error{color:#FCA5A5}
+.bm-auth-alert-notice{border:1px solid rgba(217,119,6,.45);background:rgba(217,119,6,.10);color:#92400E;border-radius:12px}
+.dark .bm-auth-alert-notice{color:#FCD34D}
+.bm-auth-alert-success{border:1px solid rgba(21,128,61,.45);background:rgba(34,197,94,.12);color:#14532D;border-radius:12px}
+.dark .bm-auth-alert-success{color:#86EFAC}
+.bm-auth-mobile-trust{border:1px solid var(--bm-auth-card-border);background:var(--bm-auth-card);border-radius:16px;
+  box-shadow:var(--bm-auth-shadow)}
+.bm-auth-footer{color:var(--bm-auth-faint)}
+.bm-auth-shell :focus-visible{outline:3px solid rgba(34,197,94,.65);outline-offset:2px}
+.bm-auth-spinner{animation:bm-auth-spin .8s linear infinite}
+@keyframes bm-auth-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){
+  .bm-auth-shell *,.bm-auth-shell *::before,.bm-auth-shell *::after{transition:none!important;animation:none!important}
+}

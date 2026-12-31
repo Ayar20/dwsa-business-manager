@@ -13,7 +13,11 @@ const securityHeaders = [
   },
   {
     key: "Permissions-Policy",
-    value: "camera=(self), microphone=(), geolocation=()",
+    // microphone=(self) is required for the DWSA Assist voice widget;
+    // microphone=() blocks getUserMedia for everyone regardless of the
+    // browser site permission. ElevenLabs origin included for its iframe.
+    value:
+      'camera=(self), microphone=(self "https://*.elevenlabs.io"), geolocation=()',
   },
   {
     key: "Content-Security-Policy",
